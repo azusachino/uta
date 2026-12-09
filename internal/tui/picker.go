@@ -147,7 +147,7 @@ func startsFilter(msg tea.KeyPressMsg) bool {
 	// meaning. Everything else, including the list's j/k and g/G bindings, types
 	// a filter: an entry named kazumi must not lose its first letter.
 	switch msg.String() {
-	case "/", "?":
+	case "/", "?", " ":
 		return false
 	}
 	return true

@@ -145,6 +145,14 @@ func TestPickerTypingKeepsNamesThatLookLikeListKeys(t *testing.T) {
 	if got := m.list.FilterInput.Value(); got != "kazumi" {
 		t.Fatalf("filter text = %q, want the whole name", got)
 	}
+
+	m = pickerFixture()
+	for _, r := range "grace" {
+		m, _ = press(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if got := m.list.FilterInput.Value(); got != "grace" {
+		t.Fatalf("filter text = %q, want the whole name", got)
+	}
 }
 
 // The view must name its rows: a list whose items are not list.DefaultItem draws
