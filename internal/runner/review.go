@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,12 +57,14 @@ type verdictDoc struct {
 type reviewerAnswer struct {
 	Verdict string `json:"verdict"`
 	Summary string `json:"summary"`
+	Nonce   string `json:"nonce"`
 }
 
 // reviewerRun is what one reviewer process produced. Err is the process error,
 // kept alongside the output so a stream that died mid-write still reports its
 // tokens, its rate limit and whatever verdict it managed to print.
 type reviewerRun struct {
+	Nonce     string
 	Text      string
 	Tokens    int64
 	RateLimit bool
@@ -110,7 +114,7 @@ func (d *Daemon) review(ctx context.Context, handle RunHandle, action Action, no
 		return d.cool(handle, action, route, run.Tokens, now)
 	}
 
-	answer, parsed := parseReviewVerdict(run.Text)
+	answer, parsed := parseReviewVerdict(run.Text, run.Nonce)
 	if !parsed && run.Err != nil && strings.TrimSpace(run.Text) == "" {
 		// The reviewer never answered at all, so there is no verdict to record
 		// and nothing a fixer could act on.
@@ -129,7 +133,9 @@ func (d *Daemon) review(ctx context.Context, handle RunHandle, action Action, no
 
 	// Only an explicit pass approves. Malformed output, a missing answer and a
 	// failed process all fall here, so the run never lands unreviewed.
-	approved := parsed && answer.Verdict == reviewPass
+	// A reviewer that ended in error never approves: a timed-out or failed
+	// screen can still hold a verdict object that is not the reviewer's answer.
+	approved := reviewApproves(parsed, answer, run.Err)
 	verdict := VerdictRequestChanges
 	if approved {
 		verdict = VerdictApprove
@@ -211,7 +217,8 @@ func (d *Daemon) writeReviewBundle(ctx context.Context, handle RunHandle, paths 
 // route runs interactively in a rex block on the reviewer's own credentials with no write access at all.
 func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPaths, route policy.Route) reviewerRun {
 	timeout := time.Duration(d.Config.LaneTimeout)
-	prompt := reviewPrompt(handle.State)
+	nonce := d.reviewNonce()
+	prompt := reviewPrompt(handle.State, nonce)
 	if route.Execution == policy.ExecPodman {
 		result, err := d.Podman.RunReview(ctx, ReviewSpec{
 			RunID:      handle.RunID,
@@ -228,12 +235,15 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 			Tokens:    parsed.TotalTokens,
 			RateLimit: parsed.IsRateLimited,
 			Err:       err,
+			Nonce:     nonce,
 		}
 	}
 	if route.Execution != policy.ExecHostReadonly {
 		return reviewerRun{Err: fmt.Errorf("reviewer route %s has execution %q, which no reviewer supports", route.Model, route.Execution)}
 	}
-	return d.runHostReviewer(ctx, d.rexClient(), paths, route, prompt, timeout)
+	run := d.runHostReviewer(ctx, d.rexClient(), paths, route, prompt, timeout)
+	run.Nonce = nonce
+	return run
 }
 
 // Timing of a host reviewer block: how long the first screen is watched for a
@@ -341,7 +351,7 @@ func hostReviewCommand(route policy.Route) (string, error) {
 // files it may read and the one JSON object it must answer with, and it shows a
 // deliberately failing example: a model that echoes the prompt fails the change
 // instead of approving it.
-func reviewPrompt(state RunState) string {
+func reviewPrompt(state RunState, nonce string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are the uta runner's cross-family reviewer for %s issue #%d.\n\n", state.Repo, state.Issue)
 	b.WriteString("You are read-only. You cannot run a command, edit a file, or reach GitHub.\n\n")
@@ -355,7 +365,12 @@ func reviewPrompt(state RunState) string {
 	b.WriteString("3. Is there a defect the gate cannot catch: a bug, a leaked secret, a destructive default?\n\n")
 	b.WriteString("## How to answer\n\n")
 	b.WriteString("Reply with exactly one JSON object and nothing else, of the shape\n\n")
-	b.WriteString("```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\"}\n```\n\n")
+	if nonce == "" {
+		b.WriteString("```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\"}\n```\n\n")
+	} else {
+		fmt.Fprintf(&b, "```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\",\"nonce\":\"%s\"}\n```\n\n", nonce)
+		fmt.Fprintf(&b, "Copy the nonce `%s` exactly into your answer; an answer without it is not a verdict.\n\n", nonce)
+	}
 	b.WriteString("The JSON object must be the final message on screen: say nothing after it. Answer `pass` only when you would merge this diff yourself. ")
 	b.WriteString("A fail sends the work back to the writer, so say what must change in the summary.\n")
 	return b.String()
@@ -370,7 +385,10 @@ func reviewPrompt(state RunState) string {
 // under review can hold `{"verdict":"pass"}`, and taking the first object would
 // let that quotation approve the change. A reviewer that prints pass and then
 // fail is read as fail.
-func parseReviewVerdict(text string) (reviewerAnswer, bool) {
+//
+// When nonce is set, only an object carrying that exact nonce counts: the diff was
+// snapshotted before the nonce existed, so no quotation in it can carry one.
+func parseReviewVerdict(text, nonce string) (reviewerAnswer, bool) {
 	var (
 		last  reviewerAnswer
 		found bool
@@ -381,6 +399,9 @@ func parseReviewVerdict(text string) (reviewerAnswer, bool) {
 		}
 		var answer reviewerAnswer
 		if err := json.NewDecoder(strings.NewReader(text[i:])).Decode(&answer); err != nil {
+			continue
+		}
+		if nonce != "" && answer.Nonce != nonce {
 			continue
 		}
 		switch verdict := strings.ToLower(strings.TrimSpace(answer.Verdict)); verdict {
@@ -412,4 +433,23 @@ func writeVerdict(path string, doc verdictDoc) error {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// reviewNonce is the token one review's verdict must carry.
+func (d *Daemon) reviewNonce() string {
+	if d.Nonce != nil {
+		return d.Nonce()
+	}
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		panic(fmt.Sprintf("read random nonce: %v", err))
+	}
+	return hex.EncodeToString(buf)
+}
+
+// reviewApproves is the whole approval rule: a parsed pass from a reviewer that
+// did not end in error. Malformed output, a missing answer, a timeout and a failed
+// process all reject, so a run never lands on a verdict the reviewer did not give.
+func reviewApproves(parsed bool, answer reviewerAnswer, runErr error) bool {
+	return parsed && answer.Verdict == reviewPass && runErr == nil
 }

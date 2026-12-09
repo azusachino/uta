@@ -68,7 +68,7 @@ func hostDaemon(t *testing.T, f *rexFake) (*Daemon, runPaths) {
 	t.Helper()
 	fastReviewTiming(t)
 	state := t.TempDir()
-	d := &Daemon{StateDir: state, Runner: f.runner()}
+	d := &Daemon{StateDir: state, Runner: f.runner(), Nonce: func() string { return "" }}
 	return d, runPaths{review: state + "/runs/r1/review"}
 }
 

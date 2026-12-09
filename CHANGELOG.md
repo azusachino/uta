@@ -6,7 +6,7 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Changed
 
-- **Host reviewers run as interactive rex blocks.** A `host-readonly` review route no longer runs `claude -p` or `agy -p`: the runner starts `claude --tools Read,Grep,Glob --strict-mcp-config --permission-mode auto` or `agy --mode plan` in a rex block in the run's review snapshot, through a launcher now shared with `uta loop dispatch` (`internal/agent`). It accepts the folder-trust dialog only inside its own state directory, otherwise the run stops with `loop:trust-dialog`; at `lane_timeout` it sends Escape, closes the block and records a timeout; the verdict is read from the screen. Podman agents are unchanged. See [decision 0008](docs/decisions/0008-host-reviewers-run-in-rex-blocks.md).
+- **Host reviewers run as interactive rex blocks.** A `host-readonly` review route no longer runs `claude -p` or `agy -p`: the runner starts `claude --tools Read,Grep,Glob --strict-mcp-config --permission-mode auto` or `agy --mode plan` in a rex block in the run's review snapshot, through a launcher now shared with `uta loop dispatch` (`internal/agent`). It accepts the folder-trust dialog only inside its own state directory, otherwise the run stops with `loop:trust-dialog`; at `lane_timeout` it sends Escape, closes the block and records a timeout; the verdict is read from the screen and counts only when it carries the review's random nonce, so a verdict quoted in the diff on screen never approves; a reviewer that ended in error never approves. Podman agents are unchanged, except that their prompt asks for the same nonce. See [decision 0008](docs/decisions/0008-host-reviewers-run-in-rex-blocks.md).
 
 ### Added
 

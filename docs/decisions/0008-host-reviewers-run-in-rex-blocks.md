@@ -25,4 +25,5 @@ A `host-readonly` review route ran `claude -p … --output-format text` or `agy 
 
 - A `host-readonly` review needs a rex server reachable from the runner. Without one the reviewer step fails to start and the run stops with the reason; nothing falls back to `-p`.
 - A new stop reason, `loop:trust-dialog …`, can now appear in a run's journal and issue packet.
-- The screen is the verdict channel, so a verdict is only read if the reviewer printed it last; a missing or unparseable one is a rejection, as before.
+- The screen is the verdict channel, and the screen also shows what the reviewer read, so a `{"verdict":"pass"}` quoted in `diff.patch` can be on it. Every review therefore carries a random nonce: the prompt asks for it in the verdict, and only an object with that exact nonce counts. The diff was snapshotted before the nonce existed, so it cannot carry one.
+- A reviewer that ended in error (a timeout, a failed start, a lost screen) never approves, whatever its screen holds; a missing or unparseable verdict is a rejection, as before.

@@ -151,6 +151,7 @@ func newHarness(t *testing.T) *harness {
 	s := newScripted()
 	d := NewDaemon(cfg, catalog, s.r, stateDir)
 	d.Now = func() time.Time { return base }
+	d.Nonce = func() string { return "" }
 	d.UtaBinary = "uta"
 	d.ConfigPath = "/cfg/runner.toml"
 	d.PlatformPath = "/cfg/platform.toml"
