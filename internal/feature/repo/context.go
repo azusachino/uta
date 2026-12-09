@@ -69,6 +69,7 @@ func contextCommand(env *cli.Env) *cobra.Command {
 		group     string
 		format    string
 		installed bool
+		pick      bool
 	)
 	cmd := &cobra.Command{
 		Use:   "context [names ...]",
@@ -85,6 +86,12 @@ func contextCommand(env *cli.Env) *cobra.Command {
 			cat, root, err := catalog(env)
 			if err != nil {
 				return err
+			}
+			if pick {
+				args, group, err = pickSelection(env, cat, "choose an entry or group")
+				if err != nil {
+					return err
+				}
 			}
 			entries, err := selectEntries(cat, workstation.Selection{Names: args, Group: group})
 			if err != nil {
@@ -125,6 +132,7 @@ func contextCommand(env *cli.Env) *cobra.Command {
 	cmd.Flags().StringVarP(&group, "group", "g", "", "a group from platform.toml")
 	cmd.Flags().StringVar(&format, "format", "human", "output format: human or json")
 	cmd.Flags().BoolVar(&installed, "installed", false, "only selected catalog entries with a checkout")
+	cmd.Flags().BoolVar(&pick, "pick", false, "choose the entry or group from a picker (needs UTA_INTERACTIVE=1 and a terminal)")
 	return cmd
 }
 
