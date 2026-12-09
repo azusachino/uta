@@ -93,6 +93,12 @@ A `RECEIPT: <path>` pointer to a JSON file works the same way in `capture`. On a
 - **Check-in timeout:** `--timeout` (default `180` seconds) prints `timeout: a check-in — read the board, then wait again` and exits `0`.
 - **Folder trust (`loop:trust-dialog`, exit `3`):** A watched block that has no program status yet is an agent sitting on its folder-trust dialog, which it never reports. Before waiting, `wait` captures the screen of each such block once; if one shows a claude or agy trust dialog, `wait` returns at once with the same `loop:trust-dialog` line as `dispatch` (on stdout, where `wait` reports its result) and exits `3`, instead of waiting out `--timeout` on a block that cannot move.
 
+### Waiting on one block (`uta loop wait <block-id>`, `uta loop bg --wait`)
+
+`uta loop wait <block-id>` waits for that block's command to exit instead of watching a run. It prints the last 20 lines of the block's screen, closes the block when the command exited `0`, keeps a failing block open with `<id> exited <n>; block kept open: uta loop read <id>, then uta loop kill <id>` on stderr, and exits with the command's own code, as `uta loop heavy` does. It takes neither `--run` nor `--timeout` (exit `2`). `uta loop bg --wait -- <cmd>` starts the block and does the same, so a gate is one command: `uta loop bg --wait --name check -- make check`.
+
+The exit code comes from the block's process record, not from `rex wait`'s own status: in rex 1.0.1, `rex wait` also returns the child's status, but uses `1` for a block that closed before reporting and `3` for a target it cannot find, which a caller cannot tell from a real exit code.
+
 ## Closing a run
 
 A block's program exits, but an interactive agent never exits by itself, and a `--keep-open` block stays after its program exits so its exit code can still be read. So closing is the lead's job, and these verbs do it from the run's own records instead of an id or an absolute path read off the board.
@@ -103,9 +109,11 @@ Closes one block by name on the rex board (`uta loop kill r2-w1`). With `--run <
 
 Without `--run` it only closes the block, exactly as before. It appends nothing when the task has no `run.jsonl` (no store is created), and if the append fails it warns on stderr (`loop:kill-record-failed`) and still exits `0`, because the block is already closed. A malformed `--run` slug exits `2` before the block is touched.
 
-### `uta loop prune --run <task> [--apply]`
+### `uta loop prune --run <task> | --session [--apply]`
 
 Closes the blocks this run started that are no longer working. It reads `.tmp/<task>/blocks` and the rex board, and closes only recorded blocks whose program has exited or whose status is `done`, `idle` or `finished`.
+
+`uta loop bg` without `--run` records its block under the session of the calling block, in `.tmp/session-<REX_BLOCK>/blocks`. `--session` prunes that ledger instead of a run's, so a session can close every finished gate block it started. Pass exactly one of `--run` and `--session` (otherwise exit `2`).
 
 It prints one line per block, `<id> <label> <state>`, then the count: `would close <n> (pass --apply to close)` in the default dry run, or `closed <n>` with `--apply`. A run with no records or nothing settled prints `nothing to close`. It exits 0 when it closed something or had nothing to close, and 2 on a usage error or a rex failure.
 

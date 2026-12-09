@@ -2,6 +2,14 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## 0.4.2 — 2026-12-09
+
+### Added
+
+- **`uta loop bg --wait` settles its own block** ([#12](https://github.com/azusachino/uta/issues/12)). It waits for the command, prints the last 20 lines of the block's screen, closes the block when the command exits `0`, and keeps a failing block open, saying how to read and close it. uta exits with the command's own code, as `uta loop heavy` does. The code is read from the block's process record: rex 1.0.1's `rex wait` also returns the child's status, but its `1` (closed before reporting) and `3` (not found) collide with real exit codes. Without `--wait`, `bg` starts the block as before.
+- **`uta loop wait <block-id>`** settles one existing block the same way, so waiting on a gate no longer needs a raw `rex wait`.
+- **`uta loop prune --session`** ([#12](https://github.com/azusachino/uta/issues/12)). `bg` without `--run` now records its block under the calling session (`.tmp/session-<REX_BLOCK>/blocks`), and `--session` closes the finished ones, so a session's forgotten gate blocks have a sweep.
+
 ## 0.4.1 — 2026-12-09
 
 ### Changed

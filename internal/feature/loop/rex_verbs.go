@@ -334,9 +334,10 @@ func bgCommand(env *cli.Env) *cobra.Command {
 	var (
 		name    string
 		runSlug string
+		wait    bool
 	)
 	cmd := &cobra.Command{
-		Use:   "bg [--name <n>] [--run <r>] -- <cmd...>",
+		Use:   "bg [--name <n>] [--run <r>] [--wait] -- <cmd...>",
 		Short: "Start a long command in a background --keep-open rex block",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
@@ -376,28 +377,75 @@ func bgCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return mustRex(env, err)
 			}
+			// A block without --run is recorded under its session, so prune --session can close
+			// what one session left open.
+			recordRun := runSlug
+			if recordRun == "" {
+				recordRun = sessionRun(self)
+			}
+			wsRoot, err := env.Root()
+			if err != nil {
+				return err
+			}
+			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+			if err := looppkg.RecordBlock(wsRoot, recordRun, looppkg.BlockRecord{
+				ID:    id,
+				Label: terminal,
+				Role:  "bg",
+				Model: "-",
+				At:    at,
+			}); err != nil {
+				return &cli.ExitError{Code: cli.ExitFail, Err: err}
+			}
 			if runSlug != "" {
-				wsRoot, err := env.Root()
-				if err != nil {
-					return err
-				}
-				at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
-				if err := looppkg.RecordBlock(wsRoot, runSlug, looppkg.BlockRecord{
-					ID:    id,
-					Label: terminal,
-					Role:  "bg",
-					Model: "-",
-					At:    at,
-				}); err != nil {
-					return &cli.ExitError{Code: cli.ExitFail, Err: err}
-				}
 				nameTabs(ctx, client, self, runSlug, id, looppkg.TabLabel(runSlug, terminal, "bg", args[0]))
 			}
-			_, err = fmt.Fprintf(env.Stdout, "%s started as %s: %s\n", id, terminal, strings.Join(args, " "))
-			return err
+			if _, err := fmt.Fprintf(env.Stdout, "%s started as %s: %s\n", id, terminal, strings.Join(args, " ")); err != nil {
+				return err
+			}
+			if !wait {
+				return nil
+			}
+			return waitAndSettle(ctx, env, client, id)
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "terminal name")
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the command, print its last lines, close the block when it exits 0, and exit with its code")
 	return cmd
+}
+
+// sessionRun names the ledger that records a session's bg blocks started without --run: the
+// lead's own block ID, made safe for a directory name.
+func sessionRun(self string) string {
+	return "session-" + strings.Trim(nonAlnumRe.ReplaceAllString(self, "-"), "-")
+}
+
+// bgTailLines is how much of a finished block's screen bg --wait prints.
+const bgTailLines = 20
+
+// waitAndSettle waits for a bg block's command, prints the tail of its screen, and closes the
+// block when the command exited 0. A failing block stays open for inspection. The returned
+// exit code is the command's own, as heavy's is.
+func waitAndSettle(ctx context.Context, env *cli.Env, client *rex.Client, id string) error {
+	code, err := client.WaitBlock(ctx, id)
+	if err != nil {
+		return mustRex(env, err)
+	}
+	if screen, err := client.Capture(ctx, id); err == nil {
+		lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
+		if len(lines) > bgTailLines {
+			lines = lines[len(lines)-bgTailLines:]
+		}
+		fmt.Fprintln(env.Stdout, strings.Join(lines, "\n"))
+	}
+	if code != 0 {
+		fmt.Fprintf(env.Stderr, "%s exited %d; block kept open: uta loop read %s, then uta loop kill %s\n", id, code, id, id)
+		return &cli.ExitError{Code: code}
+	}
+	if err := client.CloseBlock(ctx, id); err != nil {
+		return mustRex(env, err)
+	}
+	_, err = fmt.Fprintf(env.Stdout, "%s exited 0; block closed\n", id)
+	return err
 }

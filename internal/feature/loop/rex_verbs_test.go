@@ -219,6 +219,74 @@ func TestBgAndTabNamingCLI(t *testing.T) {
 		}
 	})
 
+	// bg --wait (azusachino/uta#12): the exit code is the command's own; a passing block closes,
+	// a failing one stays open for inspection.
+	for _, tc := range []struct {
+		name      string
+		exit      int
+		waitErr   error
+		wantClose bool
+	}{
+		{name: "bg --wait closes a block whose command exits 0", exit: 0, wantClose: true},
+		{name: "bg --wait keeps a failing block open and exits with its code", exit: 5, waitErr: &sys.ExitError{Name: "rex", ExitCode: 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REX_BLOCK", "lead")
+			ws := makeFakeWorkstation(t)
+			fake := &sys.FakeRunner{}
+			fake.Add(sys.Stub{
+				Match:  func(c sys.Cmd) bool { return c.Name == "rex" && len(c.Args) > 0 && c.Args[0] == "run" },
+				Result: sys.Result{Stdout: `{"block_ids":["block:42"]}`},
+			})
+			fake.Add(sys.Stub{Match: sys.OnCommand("rex", "wait", "block:42"), Err: tc.waitErr})
+			fake.Add(sys.Stub{
+				Match:  sys.OnCommand("rex", "block", "call", "-b", "block:42", "process"),
+				Result: sys.Result{Stdout: fmt.Sprintf(`{"last_exit":{"exit_code":%d}}`, tc.exit)},
+			})
+			fake.Add(sys.Stub{
+				Match:  sys.OnCommand("rex", "capture", "-b", "block:42", "--trim", "--unwrap"),
+				Result: sys.Result{Stdout: "kb: 433 document(s) conform\n"},
+			})
+			fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "close", "block:42")})
+
+			code, stdout, _ := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--wait", "--name", "check", "--", "make", "check")
+			if code != tc.exit {
+				t.Fatalf("code = %d, want %d", code, tc.exit)
+			}
+			if !strings.Contains(stdout, "kb: 433 document(s) conform") {
+				t.Fatalf("stdout lacks the screen tail: %q", stdout)
+			}
+			closed := false
+			for _, c := range fake.Calls() {
+				if slices.Equal(c.Args, []string{"block", "close", "block:42"}) {
+					closed = true
+				}
+			}
+			if closed != tc.wantClose {
+				t.Fatalf("closed = %v, want %v", closed, tc.wantClose)
+			}
+		})
+	}
+
+	t.Run("bg without --wait neither waits nor closes", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", "lead")
+		ws := makeFakeWorkstation(t)
+		fake := &sys.FakeRunner{}
+		fake.Add(sys.Stub{
+			Match:  func(c sys.Cmd) bool { return c.Name == "rex" && len(c.Args) > 0 && c.Args[0] == "run" },
+			Result: sys.Result{Stdout: `{"block_ids":["block:42"]}`},
+		})
+		code, _, _ := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--name", "check", "--", "make", "check")
+		if code != 0 {
+			t.Fatalf("code = %d", code)
+		}
+		for _, c := range fake.Calls() {
+			if len(c.Args) > 0 && (c.Args[0] == "wait" || (len(c.Args) > 1 && c.Args[1] == "close")) {
+				t.Fatalf("unexpected call %v", c.Args)
+			}
+		}
+	})
+
 	// Tab naming for dispatch with a shared window (never renames a shared window)
 	t.Run("dispatch names its solo tab and lead's default tab, never a shared window", func(t *testing.T) {
 		t.Setenv("REX_BLOCK", "lead")

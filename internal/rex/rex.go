@@ -242,6 +242,27 @@ func (c *Client) SendKeys(ctx context.Context, target string, keys ...string) (s
 	return c.run(ctx, args...)
 }
 
+// WaitBlock blocks until target's program exits (`rex wait`) and returns that program's exit
+// code. rex 1.0.1's `rex wait` returns the child's status too, but its 1 (block closed before
+// reporting) and 3 (target not found) collide with real exit codes, so the code is read from
+// the block's process record instead, and a rex failure is an error rather than a code.
+func (c *Client) WaitBlock(ctx context.Context, target string) (int, error) {
+	if _, err := c.run(ctx, "wait", target); err != nil {
+		var ce *CommandError
+		if !errors.As(err, &ce) {
+			return 0, err
+		}
+	}
+	proc, err := c.BlockProcess(ctx, target)
+	if err != nil {
+		return 0, err
+	}
+	if proc.LastExit == nil {
+		return 0, fmt.Errorf("rex wait %s: block reports no exit code", target)
+	}
+	return proc.LastExit.ExitCode, nil
+}
+
 // CloseBlock closes target via `rex block close`.
 func (c *Client) CloseBlock(ctx context.Context, target string) error {
 	_, err := c.run(ctx, "block", "close", target)
