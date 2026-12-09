@@ -92,6 +92,26 @@ func TestLanePromptPrefersTheFailedGateOverAStaleReview(t *testing.T) {
 	}
 }
 
+// The rules name what the lane container really holds and what really happens to
+// uncommitted work: the model key reaches the container, and a dirty worktree
+// stops the run only when nothing was committed.
+func TestLanePromptStatesTheTrueRules(t *testing.T) {
+	prompt := lanePrompt(fixerState(""), RoleWriter, "")
+	for _, want := range []string{
+		"this container holds no GitHub credential.",
+		"Leave the worktree clean. Anything uncommitted is discarded; if you made no commit, the run stops.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt = %q, want the rule %q", prompt, want)
+		}
+	}
+	for _, stale := range []string{"this container holds no credential.", "Anything uncommitted is discarded, and the run stops."} {
+		if strings.Contains(prompt, stale) {
+			t.Fatalf("prompt = %q, want the untrue rule %q gone", prompt, stale)
+		}
+	}
+}
+
 func TestLanePromptForTheWriterHasNoFixerSection(t *testing.T) {
 	state := fixerState("the earlier rejection")
 	prompt := lanePrompt(state, RoleWriter, "make check: build failed\n")

@@ -21,9 +21,10 @@ import (
 // rule answers one command. The first matching rule wins, so a command that
 // legitimately repeats (a replayed replay, a re-read claim) needs only one entry.
 type rule struct {
-	match func(string) bool
-	out   string
-	err   error
+	match    func(string) bool
+	out      string
+	err      error
+	timedOut bool
 }
 
 // scripted is a FakeRunner that answers only what a test declared, and records
@@ -41,7 +42,7 @@ func newScripted() *scripted {
 		s.calls = append(s.calls, key)
 		for _, r := range s.rules {
 			if r.match(key) {
-				return sys.Result{Stdout: r.out}, r.err
+				return sys.Result{Stdout: r.out, TimedOut: r.timedOut}, r.err
 			}
 		}
 		return sys.Result{}, fmt.Errorf("unexpected command: %s", key)
@@ -79,6 +80,15 @@ func (s *scripted) front(fragment, out string) *scripted {
 // can make one later command of an otherwise scripted flow fail.
 func (s *scripted) frontErr(fragment, out string, err error) *scripted {
 	added := rule{match: func(k string) bool { return strings.Contains(k, fragment) }, out: out, err: err}
+	s.rules = append([]rule{added}, s.rules...)
+	return s
+}
+
+// frontTimeout answers a command before any earlier rule as the runner reports a
+// process its own ceiling killed: partial output, TimedOut set, and an error.
+func (s *scripted) frontTimeout(fragment, out string) *scripted {
+	added := rule{match: func(k string) bool { return strings.Contains(k, fragment) }, out: out,
+		err: &sys.ExitError{ExitCode: -1}, timedOut: true}
 	s.rules = append([]rule{added}, s.rules...)
 	return s
 }
@@ -600,6 +610,25 @@ func TestLaneWithoutACommitStops(t *testing.T) {
 	}
 }
 
+func TestLaneTimeoutStopsWithItsOwnReason(t *testing.T) {
+	h := newHarness(t)
+	h.pollTheIssue()
+	h.laneMachinery(laneOutput(10))
+	h.script.frontTimeout("pi -p --no-session", laneOutput(10))
+	h.commits("0")
+	h.script.contains("podman rm -f --ignore", "")
+	h.script.contains(fmt.Sprintf("gh issue edit %d --repo %s --remove-label running --add-label blocked", testIssue, testSlug), "")
+
+	report := h.step(StepOptions{})
+	want := "the writer lane timed out after " + time.Duration(h.d.Config.LaneTimeout).String()
+	if len(report.Runs) != 1 || report.Runs[0].Status != StatusBlocked {
+		t.Fatalf("runs = %+v, want a blocked stop", report.Runs)
+	}
+	if report.Runs[0].Reason != want {
+		t.Fatalf("reason = %q, want %q", report.Runs[0].Reason, want)
+	}
+}
+
 func TestMaxConcurrentBlocksClaims(t *testing.T) {
 	h := newHarness(t)
 	h.d.Config.MaxConcurrent = 1
@@ -941,6 +970,57 @@ func TestHostReadonlyReviewApproves(t *testing.T) {
 		if slices.Contains(call.Args, denied) {
 			t.Fatalf("reviewer args = %v, want no %q", call.Args, denied)
 		}
+	}
+}
+
+func TestReviewerTimeoutStopsWithItsOwnReason(t *testing.T) {
+	h := newHarness(t)
+	h.reviewerRoutes(route("pi", "gateway/qwen-review", "qwen"))
+	h.script.frontTimeout("--model gateway/qwen-review", "")
+	h.reviewMachinery()
+	h.crossReviewGate(t)
+
+	report := h.step(StepOptions{})
+	want := "the reviewer timed out after " + time.Duration(h.d.Config.LaneTimeout).String()
+	if len(report.Runs) != 1 || report.Runs[0].Reason != want {
+		t.Fatalf("runs = %+v, want the stop reason %q", report.Runs, want)
+	}
+	if _, err := os.Stat(filepath.Join(h.runDir, verdictFile)); err == nil {
+		t.Fatal("a timed-out reviewer must not write a verdict")
+	}
+}
+
+func TestHostReviewerTimeoutStopsWithItsOwnReason(t *testing.T) {
+	h := newHarness(t)
+	h.reviewerRoutes(policy.Route{
+		Harness: "claude", Model: "claude-sonnet-4-5", Family: "anthropic",
+		Execution: policy.ExecHostReadonly,
+	})
+	h.script.frontTimeout("claude -p --model claude-sonnet-4-5", "")
+	h.reviewMachinery()
+	h.crossReviewGate(t)
+
+	report := h.step(StepOptions{})
+	want := "the reviewer timed out after " + time.Duration(h.d.Config.LaneTimeout).String()
+	if len(report.Runs) != 1 || report.Runs[0].Reason != want {
+		t.Fatalf("runs = %+v, want the stop reason %q", report.Runs, want)
+	}
+}
+
+func TestReadTailKeepsWholeRunesAndSaysWhatItDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gate.log")
+	// "ab" then "€" (three bytes) then "cd": a 4-byte tail would start inside the euro sign.
+	if err := os.WriteFile(path, []byte("ab€cd"), filePerm); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readTail(path, 4), "[5 earlier bytes omitted]\ncd"; got != want {
+		t.Fatalf("readTail = %q, want %q", got, want)
+	}
+	if got, want := readTail(path, 7), "ab€cd"; got != want {
+		t.Fatalf("readTail at the file size = %q, want the file unchanged %q", got, want)
+	}
+	if got := readTail(filepath.Join(t.TempDir(), "missing.log"), 4); got != "" {
+		t.Fatalf("readTail of an absent file = %q, want empty", got)
 	}
 }
 
