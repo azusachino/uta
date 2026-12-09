@@ -4,6 +4,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## Unreleased
 
+### Added
+
+- **An interactive layer is opted into, and one rule decides it.** `internal/tui` reads `UTA_INTERACTIVE` through `cli.Env`, requires stdout to be a terminal, and owns the single terminal check the repo progress bar now uses; `NO_COLOR` turns styling off. A missing argument is never a request for a prompt, and a declined confirmation exits `3` without mutating ([decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md)). Nothing prompts today: the package is the gate the coming surfaces share.
+
 ### Fixed
 
 - **The resolved skills file names the command that writes it.** Its header pointed at a target that no longer exists, so a re-run of `uta skills` on an up-to-date workspace always showed a diff in `.agents/skills.resolved.toml` ([#17](https://github.com/azusachino/uta/issues/17)).

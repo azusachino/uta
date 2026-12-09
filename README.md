@@ -184,6 +184,7 @@ guard = "the release notes are published from this repo"
 | `UTA_GATEWAY_KEY` | The model gateway key a lane receives, when `[gateway] key_env` names no other variable |
 | `UTA_RUNNER_MODELS` | The model catalog a runner lane mounts read-only |
 | `UTA_RUNNER_AUTHORS` | Extra GitHub logins whose issues the runner may take, comma separated |
+| `UTA_INTERACTIVE` | `1` allows an interactive surface to prompt; it also needs stdout to be a terminal ([decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md)) |
 
 ## Exit codes
 
