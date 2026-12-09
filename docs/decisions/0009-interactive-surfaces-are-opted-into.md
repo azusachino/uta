@@ -29,7 +29,7 @@ Two smaller rules came out of the same review. uta must keep one terminal check 
 
 ## What exists today
 
-`internal/tui` holds the gate, the picker (`uta repo … --pick`), the confirmation (`uta repo worktrees --prune --apply`, `uta loop prune --apply`) and the progress bar the repo verbs draw. The confirmation asks on the mutation's own flag (`--apply`), which is itself the explicit act decision 0009 rule 4 requires; no extra switch was added.
+`internal/tui` holds the gate, the picker (`uta repo … --pick`), the confirmation (`uta repo worktrees --prune --apply`, `uta loop prune --apply`) and the pager (`uta loop read --page`) and the progress bar the repo verbs draw. The confirmation asks on the mutation's own flag (`--apply`), which is itself the explicit act decision 0009 rule 4 requires; no extra switch was added.
 
 ## Consequences
 

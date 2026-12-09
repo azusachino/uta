@@ -11,6 +11,7 @@ import (
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/rex"
 	"github.com/azusachino/uta/internal/sys"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/azusachino/uta/internal/workstation"
 	"github.com/spf13/cobra"
 )
@@ -62,7 +63,10 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 	} else if verb == "keys" {
 		use = "keys <target> [keys...]"
 	}
-	var runSlug string
+	var (
+		runSlug string
+		page    bool
+	)
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
@@ -90,6 +94,9 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 				out, err := client.Capture(ctx, target)
 				if err != nil {
 					return mustRex(env, err)
+				}
+				if page && tui.Interactive(env) {
+					return tui.RunPager(env, target, out, 0, 0)
 				}
 				_, err = fmt.Fprint(env.Stdout, out)
 				return err
@@ -132,6 +139,9 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 				return fmt.Errorf("unknown talk verb: %s", verb)
 			}
 		},
+	}
+	if verb == "read" {
+		cmd.Flags().BoolVar(&page, "page", false, "scroll the capture with q to quit, / to search (needs UTA_INTERACTIVE=1 and a terminal)")
 	}
 	if verb == "kill" {
 		cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name: record the closed block in .tmp/<task>/run.jsonl")

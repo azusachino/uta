@@ -27,7 +27,7 @@ func TestConfirmAcceptsAndDeclines(t *testing.T) {
 		{"ctrl+c", tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := confirmPress(NewConfirm("remove it?", nil), tc.key)
+			m := confirmPress(NewConfirm(PlainChrome(), "remove it?", nil), tc.key)
 			answer, decided := m.Answered()
 			if !decided {
 				t.Fatal("the key must decide the question")
@@ -44,14 +44,14 @@ func TestConfirmAcceptsAndDeclines(t *testing.T) {
 
 // A stray key must not decide anything: the safe answer is silence, not yes.
 func TestConfirmIgnoresUnrelatedKeys(t *testing.T) {
-	m := confirmPress(NewConfirm("remove it?", nil), tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m := confirmPress(NewConfirm(PlainChrome(), "remove it?", nil), tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if _, decided := m.Answered(); decided {
 		t.Fatal("x must not decide the question")
 	}
 }
 
 func TestConfirmShowsWhatWouldChange(t *testing.T) {
-	view := NewConfirm("remove it?", []string{"would clear repo/a: wt-1"}).View().Content
+	view := NewConfirm(PlainChrome(), "remove it?", []string{"would clear repo/a: wt-1"}).View().Content
 	if !strings.Contains(view, "wt-1") || !strings.Contains(view, "[y/N]") {
 		t.Fatalf("view = %q, want the detail and a safe default", view)
 	}

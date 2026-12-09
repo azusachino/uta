@@ -54,3 +54,36 @@ func TestBoardLiveFallsBackWithoutTerminals(t *testing.T) {
 		})
 	}
 }
+
+// --page must fall back to the plain capture whenever nobody is attached, so a
+// script keeps reading exactly what it read before.
+func TestReadPageFallsBackWithoutTerminals(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	var out bytes.Buffer
+	env := &cli.Env{
+		Stdout:  &out,
+		Stderr:  &bytes.Buffer{},
+		RootDir: ws,
+		EnvVar: func(key string) string {
+			if key == "UTA_INTERACTIVE" {
+				return "1"
+			}
+			return ""
+		},
+		Runner: &sys.FakeRunner{Handler: func(_ context.Context, cmd sys.Cmd) (sys.Result, error) {
+			if cmd.Name == "rex" && len(cmd.Args) > 0 && cmd.Args[0] == "capture" {
+				return sys.Result{Stdout: "captured screen\n"}, nil
+			}
+			return sys.Result{}, fmt.Errorf("unexpected command: %s %v", cmd.Name, cmd.Args)
+		}},
+	}
+
+	code, stdout, stderr := runLoopCmd(env, "read", "block:w1", "--page")
+	if code != cli.ExitOK {
+		t.Fatalf("code = %d, want 0 (stdout=%q stderr=%q)", code, stdout, stderr)
+	}
+	if out.String() != "captured screen\n" {
+		t.Fatalf("stdout = %q, want the plain capture", out.String())
+	}
+}

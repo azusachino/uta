@@ -13,6 +13,7 @@ import (
 // safe answer: an unrelated key, Escape or ctrl+c all decline, because a
 // confirmation that a stray keypress can accept is not a confirmation.
 type ConfirmModel struct {
+	chrome   Chrome
 	prompt   string
 	detail   []string
 	answer   bool
@@ -22,8 +23,8 @@ type ConfirmModel struct {
 
 // NewConfirm builds the question. detail is shown above it, so the person can
 // see what would change before answering.
-func NewConfirm(prompt string, detail []string) ConfirmModel {
-	return ConfirmModel{prompt: prompt, detail: detail}
+func NewConfirm(chrome Chrome, prompt string, detail []string) ConfirmModel {
+	return ConfirmModel{chrome: chrome, prompt: prompt, detail: detail}
 }
 
 func (m ConfirmModel) Init() tea.Cmd { return nil }
@@ -51,9 +52,9 @@ func (m ConfirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m ConfirmModel) View() tea.View {
 	var b strings.Builder
 	for _, line := range m.detail {
-		fmt.Fprintln(&b, line)
+		fmt.Fprintln(&b, m.chrome.Dim(line))
 	}
-	fmt.Fprintf(&b, "%s [y/N] ", m.prompt)
+	fmt.Fprintf(&b, "%s %s ", m.chrome.Title(m.prompt), m.chrome.Dim("[y/N]"))
 	return tea.NewView(b.String())
 }
 
@@ -68,7 +69,7 @@ func (m ConfirmModel) Declined() bool { return m.declined }
 // caller must not have mutated anything yet.
 func RunConfirm(env *cli.Env, prompt string, detail []string) error {
 	final, err := tea.NewProgram(
-		NewConfirm(prompt, detail),
+		NewConfirm(NewChrome(env), prompt, detail),
 		tea.WithInput(env.Stdin),
 		tea.WithOutput(env.Stdout),
 	).Run()

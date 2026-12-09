@@ -166,7 +166,7 @@ func boardCommand(env *cli.Env) *cobra.Command {
 					}
 					return rows, unread, nil
 				}
-				return tui.Run(env, newBoardModel(fetch, interval, list, skipped))
+				return tui.Run(env, newBoardModel(fetch, interval, list, skipped, tui.NewChrome(env), runSlug))
 			}
 			if skipped > 0 {
 				fmt.Fprintf(env.Stderr, "board: %d block(s) unreadable this pass\n", skipped)

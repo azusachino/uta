@@ -3,6 +3,7 @@ package tui
 import (
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/azusachino/uta/internal/cli"
 )
@@ -29,6 +30,7 @@ func (i pickerItem) FilterValue() string { return i.PickerItem.Title + " " + i.P
 // PickerModel is a single-choice filterable list. It owns no command: a caller
 // opens it, reads Chosen, and continues on the plain path it already had.
 type PickerModel struct {
+	chrome  Chrome
 	list    list.Model
 	chosen  PickerItem
 	chose   bool
@@ -38,7 +40,7 @@ type PickerModel struct {
 // NewPicker builds a picker of the given width and height. A size of zero is
 // replaced by a readable default, which is what a caller without a window size
 // gets.
-func NewPicker(title string, items []PickerItem, width, height int) PickerModel {
+func NewPicker(chrome Chrome, title string, items []PickerItem, width, height int) PickerModel {
 	if width <= 0 {
 		width = 60
 	}
@@ -52,13 +54,21 @@ func NewPicker(title string, items []PickerItem, width, height int) PickerModel 
 		}
 		rows[i] = pickerItem{item}
 	}
-	l := list.New(rows, list.NewDefaultDelegate(), width, height)
+	delegate := list.NewDefaultDelegate()
+	if !chrome.plain {
+		delegate.Styles = list.NewDefaultItemStyles(true)
+	}
+	l := list.New(rows, delegate, width, height)
 	l.Title = title
 	l.SetShowStatusBar(false)
 	l.SetShowHelp(true)
 	l.DisableQuitKeybindings() // abort is this model's decision, not the list's
 	l.Styles.Title = l.Styles.Title.Padding(0, 0, 1, 0)
-	return PickerModel{list: l}
+	if !chrome.plain {
+		l.Styles.Title = l.Styles.Title.Foreground(lipgloss.Color("212"))
+		l.Styles.DefaultFilterCharacterMatch = l.Styles.DefaultFilterCharacterMatch.Foreground(lipgloss.Color("114")).Bold(true)
+	}
+	return PickerModel{list: l, chrome: chrome}
 }
 
 func (m PickerModel) Init() tea.Cmd { return nil }
@@ -102,7 +112,7 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m PickerModel) View() tea.View {
-	return tea.NewView(m.list.View())
+	return tea.NewView(m.list.View() + "\n" + m.chrome.Footer("enter choose", "/ filter", "esc cancel"))
 }
 
 // Chosen reports the item the person picked.
@@ -119,7 +129,7 @@ func (m PickerModel) Aborted() bool { return m.aborted }
 // leaves the caller's verb with nothing to do.
 func RunPicker(env *cli.Env, title string, items []PickerItem, width, height int) (PickerItem, error) {
 	final, err := tea.NewProgram(
-		NewPicker(title, items, width, height),
+		NewPicker(NewChrome(env), title, items, width, height),
 		tea.WithInput(env.Stdin),
 		tea.WithOutput(env.Stdout),
 	).Run()
