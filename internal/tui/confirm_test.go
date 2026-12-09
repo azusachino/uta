@@ -21,7 +21,7 @@ func TestConfirmAcceptsAndDeclines(t *testing.T) {
 		answer bool
 	}{
 		{"y", tea.KeyPressMsg{Code: 'y', Text: "y"}, true},
-		{"enter", tea.KeyPressMsg{Code: tea.KeyEnter}, true},
+		{"enter", tea.KeyPressMsg{Code: tea.KeyEnter}, false},
 		{"n", tea.KeyPressMsg{Code: 'n', Text: "n"}, false},
 		{"esc", tea.KeyPressMsg{Code: tea.KeyEsc}, false},
 		{"ctrl+c", tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}, false},

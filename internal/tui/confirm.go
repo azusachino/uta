@@ -33,10 +33,13 @@ func (m ConfirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
+	// The prompt reads [y/N], so Enter takes the capital: it declines. Enter is
+	// also the likeliest stray key, and a confirmation a stray key can accept is
+	// not a confirmation.
 	switch key.String() {
-	case "y", "Y", "enter":
+	case "y", "Y":
 		m.answer, m.decided = true, true
-	case "n", "N", "esc", "ctrl+c", "q":
+	case "enter", "n", "N", "esc", "ctrl+c", "q":
 		m.answer, m.decided, m.declined = false, true, true
 	}
 	if m.decided {

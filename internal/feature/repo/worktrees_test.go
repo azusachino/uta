@@ -738,3 +738,27 @@ func TestWorktreesPruneDeclinedRemovesNothing(t *testing.T) {
 		t.Fatalf("a declined prune deleted a branch: %q", out)
 	}
 }
+
+// A [y/N] question accepts only y: Enter is the likeliest stray key, so it takes
+// the capital letter and declines like n.
+func TestWorktreesPruneEnterDeclines(t *testing.T) {
+	f := worktreeFixture(t)
+	env := envFor(f.root, nil)
+	env.Stdin = strings.NewReader("\r")
+	env.TerminalFn = func(any) bool { return true }
+	env.EnvVar = func(key string) string {
+		if key == "UTA_INTERACTIVE" {
+			return "1"
+		}
+		return ""
+	}
+
+	code, _, stderr := runRepoCmd(env, "worktrees", "--prune", "--apply")
+	if code != cli.ExitStop {
+		t.Fatalf("exit = %d, want %d (stderr %q)", code, cli.ExitStop, stderr)
+	}
+	repo := filepath.Join(f.root, "vendor", "main-repo")
+	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "landed")); err != nil {
+		t.Fatalf("Enter removed a worktree: %v", err)
+	}
+}

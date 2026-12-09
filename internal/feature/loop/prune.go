@@ -101,7 +101,7 @@ Without --apply it prints what it would close and closes nothing.`,
 
 			// List first, then ask, then close: a confirmation can only be
 			// answered by someone who has seen what would go.
-			if apply && tui.Interactive(env) {
+			if apply && len(rows) > 0 && tui.Interactive(env) {
 				if err := printPrune(env, rows, false); err != nil {
 					return err
 				}
@@ -110,9 +110,11 @@ Without --apply it prints what it would close and closes nothing.`,
 				}
 			}
 			if apply {
-				for _, row := range rows {
+				for i, row := range rows {
 					if err := client.CloseBlock(ctx, row.ID); err != nil {
-						if printErr := printPrune(env, rows, true); printErr != nil {
+						// Report only the blocks before the failure: the rest were
+						// never tried, and saying otherwise is a false record.
+						if printErr := printPrune(env, rows[:i], true); printErr != nil {
 							return printErr
 						}
 						fmt.Fprintf(env.Stderr, "prune:close-failed: %s %s\n", row.ID, row.Label)
