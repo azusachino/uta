@@ -2,7 +2,7 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
-## Unreleased
+## 0.4.0 — 2026-12-09
 
 ### Changed
 
