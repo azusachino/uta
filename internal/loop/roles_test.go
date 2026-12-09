@@ -1,0 +1,234 @@
+package loop_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/workstation"
+)
+
+func TestRoles(t *testing.T) {
+	// TS: autoloop-board.test.ts :: "every role template launches with its first message in argv"
+	t.Run("every role template launches with its first message in argv", func(t *testing.T) {
+		fixtures := []string{
+			"---\nname: writer\ncommand: agy --mode auto --model gemini-4-hydrogen-medium\n---\nWrite code.",
+			"---\nname: verifier\ncommand: fish -c \"pi --tools read,grep,find,ls,bash --model gateway/opencode-go/deepseek-v4.1-flash\"\n---\nVerify.",
+			"---\nname: reader\ncommand: claude --permission-mode auto --model haiku\n---\nRead.",
+		}
+		for _, raw := range fixtures {
+			tpl, err := loop.ParseTemplate(raw)
+			if err != nil {
+				t.Fatalf("ParseTemplate: %v", err)
+			}
+			argv, err := loop.LaunchArgv(tpl.Command, tpl.Body+"\n\ntask")
+			if err != nil {
+				t.Fatalf("LaunchArgv: %v", err)
+			}
+			if !strings.HasSuffix(argv[len(argv)-1], "task") {
+				t.Fatalf("expected last arg to end with task, got %q", argv[len(argv)-1])
+			}
+		}
+
+		if wsRoot, err := workstation.FindRoot(); err == nil {
+			rolesDir := filepath.Join(wsRoot, ".agents", "agents")
+			if entries, err := os.ReadDir(rolesDir); err == nil {
+				for _, entry := range entries {
+					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+						continue
+					}
+					data, err := os.ReadFile(filepath.Join(rolesDir, entry.Name()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					tpl, err := loop.ParseTemplate(string(data))
+					if err != nil {
+						t.Fatalf("%s: %v", entry.Name(), err)
+					}
+					argv, err := loop.LaunchArgv(tpl.Command, tpl.Body+"\n\ntask")
+					if err != nil {
+						t.Fatalf("%s: %v", entry.Name(), err)
+					}
+					if !strings.HasSuffix(argv[len(argv)-1], "task") {
+						t.Fatalf("%s: last arg = %q", entry.Name(), argv[len(argv)-1])
+					}
+				}
+			}
+		}
+
+		gotFish, err := loop.LaunchArgv(`fish -c "pi --tools read --model m"`, `it's "go"`)
+		if err != nil || !slices.Equal(gotFish, []string{"fish", "-c", "pi --tools read --model m -- $argv[1]", `it's "go"`}) {
+			t.Fatalf("fish LaunchArgv = %#v, err=%v", gotFish, err)
+		}
+		gotSh, err := loop.LaunchArgv(`sh -c "pi --model m"`, "go")
+		if err != nil || !slices.Equal(gotSh, []string{"sh", "-c", `pi --model m -- "$1"`, "sh", "go"}) {
+			t.Fatalf("sh LaunchArgv = %#v, err=%v", gotSh, err)
+		}
+		gotAgy, err := loop.LaunchArgv("agy --mode auto --model m", "go")
+		if err != nil || !slices.Equal(gotAgy, []string{"agy", "--mode", "auto", "--model", "m", "-i", "go"}) {
+			t.Fatalf("agy LaunchArgv = %#v, err=%v", gotAgy, err)
+		}
+		gotClaude, err := loop.LaunchArgv("claude --permission-mode plan", "go")
+		if err != nil || !slices.Equal(gotClaude, []string{"claude", "--permission-mode", "plan", "go"}) {
+			t.Fatalf("claude LaunchArgv = %#v, err=%v", gotClaude, err)
+		}
+		if _, err := loop.LaunchArgv("codex", "go"); err == nil || !strings.Contains(err.Error(), "no first-message form") {
+			t.Fatalf("expected no first-message form error, got %v", err)
+		}
+	})
+
+	t.Run("role frontmatter block key and prose role detection", func(t *testing.T) {
+		tpl, err := loop.ParseTemplate("---\nname: slicer\ncommand: claude --permission-mode auto --model sonnet\nblock: prose\n---\nSlice.")
+		if err != nil || tpl.Block != "prose" {
+			t.Fatalf("expected block=prose, got %+v err=%v", tpl, err)
+		}
+		if _, err := loop.ParseTemplate("---\nname: bad\ncommand: claude\nblock: bogus\n---\nBody"); err == nil {
+			t.Fatal("expected invalid block error")
+		}
+
+		ws := t.TempDir()
+		agentsDir := filepath.Join(ws, ".agents", "agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentsDir, "slicer.md"), []byte("---\nname: slicer\ncommand: claude --model sonnet\nblock: prose\n---\nSlice."), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentsDir, "writer.md"), []byte("---\nname: writer\ncommand: agy --model m\nblock: receipt\n---\nWrite."), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !loop.IsProseRole(ws, "slicer") {
+			t.Fatal("expected slicer with block: prose to be prose")
+		}
+		if loop.IsProseRole(ws, "writer") {
+			t.Fatal("expected writer with block: receipt not to be prose")
+		}
+		if !loop.IsProseRole(ws, "advisor") || !loop.IsProseRole(ws, "advisor-agy") || !loop.IsProseRole(ws, "reader") {
+			t.Fatal("expected advisor/advisor-agy/reader fallback to be prose")
+		}
+	})
+
+	// TS: autoloop-board.test.ts :: "a reader's <workstation> token becomes the absolute root in the launched message"
+	t.Run("a reader's <workstation> token becomes the absolute root in the launched message", func(t *testing.T) {
+		root := "/ws/example"
+		command := "claude --permission-mode auto --model haiku"
+		body := "Over 20 lines, write `<workstation>/.tmp/answers/<slug>.md`."
+		if wsRoot, err := workstation.FindRoot(); err == nil {
+			if data, err := os.ReadFile(filepath.Join(wsRoot, ".agents", "agents", "reader.md")); err == nil {
+				tpl, err := loop.ParseTemplate(string(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				root = wsRoot
+				command = tpl.Command
+				body = tpl.Body
+			}
+		}
+		message := loop.ExpandRole(body, root)
+		if strings.Contains(message, "<workstation>") {
+			t.Fatalf("expected <workstation> to be expanded: %q", message)
+		}
+		wantPath := root + "/.tmp/answers/<slug>.md"
+		if !strings.Contains(message, wantPath) {
+			t.Fatalf("expected message to contain %q: %q", wantPath, message)
+		}
+		argv, err := loop.LaunchArgv(command, message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(argv[len(argv)-1], wantPath) {
+			t.Fatalf("expected launched message to contain %q", wantPath)
+		}
+	})
+
+	// TS: autoloop-lead.test.ts :: "swap the template's model and keep its flags, wrapper included"
+	t.Run("swap the template's model and keep its flags, wrapper included", func(t *testing.T) {
+		verifier := `fish -c "pi --tools read,grep,find,ls,bash --model gateway/opencode-go/deepseek-v4.1-flash"`
+		swapped, err := loop.WithModel(verifier, "gateway/zai/glm-5.3-flash")
+		if err != nil || swapped != `fish -c "pi --tools read,grep,find,ls,bash --model gateway/zai/glm-5.3-flash"` {
+			t.Fatalf("swapped = %q, err=%v", swapped, err)
+		}
+		swapped2, err := loop.WithModel(verifier, "gateway/zai/glm-5.4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv, err := loop.LaunchArgv(swapped2, "go")
+		if err != nil || !slices.Equal(argv, []string{"fish", "-c", "pi --tools read,grep,find,ls,bash --model gateway/zai/glm-5.4 -- $argv[1]", "go"}) {
+			t.Fatalf("argv = %#v, err=%v", argv, err)
+		}
+		agySwapped, err := loop.WithModel("agy --mode auto --model gemini-4-hydrogen-medium", "gemini-4-neon-medium")
+		if err != nil || agySwapped != "agy --mode auto --model gemini-4-neon-medium" {
+			t.Fatalf("agySwapped = %q, err=%v", agySwapped, err)
+		}
+		if _, err := loop.WithModel("claude --permission-mode plan", "haiku"); err == nil || !strings.Contains(err.Error(), "no --model") {
+			t.Fatalf("expected no --model error, got %v", err)
+		}
+	})
+
+	// TS: autoloop-lead.test.ts :: "every template's primary is the role's primary in models.md"
+	t.Run("every template's primary is the role's primary in models.md", func(t *testing.T) {
+		wsRoot, err := workstation.FindRoot()
+		if err != nil {
+			t.Skip("workstation root not present")
+		}
+		modelsBytes, err := os.ReadFile(filepath.Join(wsRoot, ".agents", "skills", "autoloop", "references", "models.md"))
+		if err != nil {
+			t.Skip("models.md not present")
+		}
+		models := string(modelsBytes)
+		pairs := [][2]string{
+			{"writer", "writer"},
+			{"verifier", "verifier"},
+			{"reader", "reader"},
+			{"advisor", "advisor"},
+			{"reviewer", "reviewer"},
+		}
+		for _, pair := range pairs {
+			role, tplName := pair[0], pair[1]
+			primary := extractPrimaryModel(models, role)
+			if primary == "" {
+				t.Fatalf("missing primary model for role %q in models.md", role)
+			}
+			tplBytes, err := os.ReadFile(filepath.Join(wsRoot, ".agents", "agents", tplName+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tpl, err := loop.ParseTemplate(string(tplBytes))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A template may pin its model behind a routing host
+			// (`host/family/model`); models.md lists the id without it. The
+			// templates are the workstation's own, so the host cannot be named
+			// here: whatever it is, the model id after it must be the primary.
+			got := loop.ModelOf(tpl.Command)
+			if _, model, ok := strings.Cut(got, "/"); ok && model != "" {
+				got = model
+			}
+			if got != primary {
+				t.Fatalf("%s: template model %q != models.md primary %q", tplName, got, primary)
+			}
+		}
+	})
+}
+
+func extractPrimaryModel(modelsMD, role string) string {
+	for _, line := range strings.Split(modelsMD, "\n") {
+		if !strings.HasPrefix(line, "| "+role) {
+			continue
+		}
+		start := strings.Index(line, "`")
+		if start < 0 {
+			continue
+		}
+		end := strings.Index(line[start+1:], "`")
+		if end < 0 {
+			continue
+		}
+		return line[start+1 : start+1+end]
+	}
+	return ""
+}

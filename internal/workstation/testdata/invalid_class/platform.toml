@@ -1,0 +1,5 @@
+[repo.bad]
+url = "git@github.com:azusachino/bad.git"
+branch = "main"
+class = "secret"
+gist = "Invalid class."

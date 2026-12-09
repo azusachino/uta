@@ -1,0 +1,5 @@
+# Tools this repo's CI needs, pinned here because a GitHub runner has no
+# machine-global mise config: anything `make` runs in CI is pinned in this file.
+
+[tools]
+go = "1.27"

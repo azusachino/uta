@@ -1,0 +1,414 @@
+package loop
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/azusachino/uta/internal/cli"
+	looppkg "github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/rex"
+	"github.com/azusachino/uta/internal/sys"
+	"github.com/spf13/cobra"
+)
+
+var (
+	trustTimeout  = 10 * time.Second
+	trustInterval = 200 * time.Millisecond
+	idleGrace     = 5 * time.Second
+	nonAlnumRe    = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+)
+
+func toLoopProcess(p rex.Process) looppkg.RexProcess {
+	var out looppkg.RexProcess
+	if p.LastExit != nil {
+		out.LastExit = &looppkg.RexExit{ExitCode: p.LastExit.ExitCode}
+	}
+	if p.Foreground != nil {
+		out.Foreground = &looppkg.RexProgram{InvokedPath: p.Foreground.InvokedPath, Cwd: p.Foreground.Cwd}
+	}
+	if p.Child != nil {
+		out.Child = &looppkg.RexProgram{InvokedPath: p.Child.InvokedPath, Cwd: p.Child.Cwd}
+	}
+	return out
+}
+
+func toLoopStatuses(recs []rex.ProgramStatus) []looppkg.RexStatus {
+	out := make([]looppkg.RexStatus, len(recs))
+	for i, r := range recs {
+		out[i] = looppkg.RexStatus{ID: r.ID, State: r.State, App: r.App, Kind: r.Kind}
+	}
+	return out
+}
+
+func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug string) ([]looppkg.Terminal, error) {
+	self := os.Getenv("REX_BLOCK")
+	var recorded map[string]bool
+	if runSlug != "" {
+		wsRoot, err := env.Root()
+		if err != nil {
+			return nil, err
+		}
+		if blocks, ok := looppkg.ReadBlocks(wsRoot, runSlug); ok {
+			recorded = make(map[string]bool, len(blocks))
+			for _, b := range blocks {
+				recorded[b.ID] = true
+			}
+		} else {
+			fmt.Fprintf(env.Stderr, "board:no-run-record: no .tmp/%s/blocks; falling back to %s- prefix\n", runSlug, runSlug)
+		}
+	}
+
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return nil, mustRex(env, err)
+	}
+
+	list := make([]looppkg.Terminal, 0, len(blocks))
+	for _, b := range blocks {
+		if b.BlockID == self {
+			continue
+		}
+		if b.CreatorName != "" && b.CreatorName != "com.superlogical.terminal" {
+			continue
+		}
+		if runSlug != "" {
+			if recorded != nil {
+				if !recorded[b.BlockID] {
+					continue
+				}
+			} else {
+				if b.Label == nil || !strings.HasPrefix(*b.Label, runSlug+"-") {
+					continue
+				}
+			}
+		}
+		proc, err := client.BlockProcess(ctx, b.BlockID)
+		if err != nil {
+			continue
+		}
+		recs, err := client.BlockProgramStatus(ctx, b.BlockID)
+		if err != nil {
+			continue
+		}
+		list = append(list, looppkg.RexTerminal(b.BlockID, b.Label, toLoopProcess(proc), toLoopStatuses(recs)))
+	}
+	// A live block whose status already claims the turn is over may still be
+	// working on its own background task, and only its screen says so.
+	for i := range list {
+		if !looppkg.NeedsScreenToDecideLiveness(list[i]) {
+			continue
+		}
+		screen, err := client.Capture(ctx, list[i].Address)
+		if err != nil {
+			continue
+		}
+		list[i].PausedOnBg = looppkg.PausedOnBackgroundTask(screen)
+	}
+	return list, nil
+}
+
+func boardCommand(env *cli.Env) *cobra.Command {
+	var (
+		asJSON  bool
+		runSlug string
+	)
+	cmd := &cobra.Command{
+		Use:   "board",
+		Short: "List blocks, dialogs, and stalls for a run",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if runSlug == "" {
+				if _, err := needRex(env); err != nil {
+					return err
+				}
+			}
+			client := newRexClient(env)
+			list, err := rexTerminals(c.Context(), env, client, runSlug)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return cli.WriteJSON(env.Stdout, list)
+			}
+			_, err = fmt.Fprintln(env.Stdout, looppkg.RenderBoard(list))
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output board rows as JSON")
+	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	return cmd
+}
+
+func nameTabs(ctx context.Context, client *rex.Client, selfBlock, runSlug, blockID, label string) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return
+	}
+	windows, err := client.ListWindows(ctx)
+	if err != nil {
+		return
+	}
+	windowOf := make(map[string]string, len(blocks))
+	windowCount := make(map[string]int, len(blocks))
+	for _, b := range blocks {
+		if b.WindowID != "" {
+			windowOf[b.BlockID] = b.WindowID
+			windowCount[b.WindowID]++
+		}
+	}
+	windowLabel := make(map[string]string, len(windows))
+	for _, w := range windows {
+		if w.Label != nil {
+			windowLabel[w.WindowID] = *w.Label
+		}
+	}
+
+	own := windowOf[blockID]
+	if own != "" && windowCount[own] == 1 {
+		_ = client.RenameWindow(ctx, own, label)
+	}
+	lead := windowOf[selfBlock]
+	if lead != "" && lead != own && looppkg.IsDefaultWindowLabel(windowLabel[lead]) {
+		_ = client.RenameWindow(ctx, lead, "lead: "+runSlug)
+	}
+}
+
+func dispatchCommand(env *cli.Env) *cobra.Command {
+	var (
+		runSlug    string
+		name       string
+		cwd        string
+		model      string
+		allowStale bool
+	)
+	cmd := &cobra.Command{
+		Use:   "dispatch <role> <task...>",
+		Short: "Start an agent role from .agents/agents/ in a rex block",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(c *cobra.Command, args []string) error {
+			var role, task string
+			if len(args) > 0 {
+				role = args[0]
+			}
+			if len(args) > 1 {
+				task = strings.Join(args[1:], " ")
+			}
+			if role == "" || task == "" || name == "" || runSlug == "" {
+				fmt.Fprintln(env.Stderr, `dispatch needs a role, a task, --name and --run: uta loop dispatch writer "<task>" --run beta-15 --name w1 --cwd vendor/beta`)
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			self, err := needRex(env)
+			if err != nil {
+				return err
+			}
+			wsRoot, err := env.Root()
+			if err != nil {
+				return err
+			}
+			full := looppkg.RunName(runSlug, name)
+			roleFile := filepath.Join(wsRoot, ".agents", "agents", role+".md")
+			roleBytes, err := os.ReadFile(roleFile)
+			if err != nil {
+				fmt.Fprintf(env.Stderr, "no role template %s\n", roleFile)
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			tpl, err := looppkg.ParseTemplate(string(roleBytes))
+			if err != nil {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
+			}
+			command := tpl.Command
+			if model != "" {
+				command, err = looppkg.WithModel(command, model)
+				if err != nil {
+					return &cli.ExitError{Code: cli.ExitUsage, Err: err}
+				}
+			}
+			argv, err := looppkg.LaunchArgv(command, looppkg.ExpandRole(tpl.Body, wsRoot)+"\n\n"+task)
+			if err != nil {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
+			}
+
+			launchCwd := cwd
+			if launchCwd == "" {
+				launchCwd, err = os.Getwd()
+				if err != nil {
+					return &cli.ExitError{Code: cli.ExitFail, Err: err}
+				}
+			}
+
+			runner := env.Runner
+			if runner == nil {
+				runner = sys.ExecRunner{}
+			}
+			ctx := c.Context()
+			staleStatus, staleErr := checkStaleCheckout(ctx, env, runner, wsRoot, "workstation root ("+wsRoot+")", "git merge --ff-only origin/main", allowStale)
+			if staleErr != nil {
+				return staleErr
+			}
+
+			client := newRexClient(env)
+			id, err := client.RunBlock(ctx, rex.RunBlockOptions{
+				Label: full,
+				Cwd:   launchCwd,
+				Args:  argv,
+			})
+			if err != nil {
+				return mustRex(env, err)
+			}
+
+			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+			if err := looppkg.RecordBlock(wsRoot, runSlug, looppkg.BlockRecord{
+				ID:    id,
+				Label: full,
+				Role:  role,
+				Model: looppkg.ModelOf(command),
+				At:    at,
+			}); err != nil {
+				return &cli.ExitError{Code: cli.ExitFail, Err: err}
+			}
+			if _, recErr := looppkg.AppendRecordIfPresent(wsRoot, runSlug, looppkg.RecordEvent{
+				V:     looppkg.RecordVersion,
+				At:    at,
+				Kind:  looppkg.KindDispatch,
+				Lane:  name,
+				Role:  role,
+				Model: looppkg.ModelOf(command),
+				Block: id,
+				Cwd:   launchCwd,
+			}); recErr != nil {
+				fmt.Fprintf(env.Stderr, "loop:dispatch-record-failed: %v\n", recErr)
+			}
+			if allowStale && staleStatus.Known && staleStatus.Behind > 0 {
+				_ = looppkg.LogAllowStaleAt(wsRoot, runSlug, id, staleStatus.Head, at)
+			}
+			nameTabs(ctx, client, self, runSlug, id, looppkg.TabLabel(runSlug, full, role, command))
+
+			autoTrustFirstScreen(ctx, env, client, wsRoot, runSlug, id, looppkg.CliOf(command), launchCwd)
+
+			modelNote := ""
+			if model != "" {
+				modelNote = ", model " + model
+			}
+			_, err = fmt.Fprintf(env.Stdout, "%s started as %s (rex, %s.md%s)\n", id, full, role, modelNote)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	cmd.Flags().StringVar(&name, "name", "", "lane name (prefixed with <run>-)")
+	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the block")
+	cmd.Flags().StringVar(&model, "model", "", "override the role template's --model")
+	cmd.Flags().BoolVar(&allowStale, "allow-stale", false, "allow dispatching when the workstation root is behind origin/main")
+	return cmd
+}
+
+func autoTrustFirstScreen(ctx context.Context, env *cli.Env, client *rex.Client, wsRoot, runSlug, blockID, cliBin, cwd string) {
+	if cliBin != "agy" && cliBin != "claude" {
+		return
+	}
+	lanes := looppkg.ReadLanes(wsRoot, runSlug)
+	if len(lanes) == 0 {
+		return
+	}
+	deadline := time.NewTimer(trustTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(trustInterval)
+	defer ticker.Stop()
+
+	for {
+		screen, err := client.Capture(ctx, blockID)
+		if err == nil && looppkg.IsTrustDialog(cliBin, screen, cwd, lanes) {
+			if cliBin == "agy" {
+				_, _ = client.SendKeys(ctx, blockID, "enter")
+			} else {
+				_, _ = client.SendKeys(ctx, blockID, "down", "enter")
+			}
+			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+			_ = looppkg.LogEventAt(wsRoot, blockID, "auto-trust", at)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func bgCommand(env *cli.Env) *cobra.Command {
+	var (
+		name    string
+		runSlug string
+	)
+	cmd := &cobra.Command{
+		Use:   "bg [--name <n>] [--run <r>] -- <cmd...>",
+		Short: "Start a long command in a background --keep-open rex block",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(c *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				fmt.Fprintln(env.Stderr, "bg needs a command: uta loop bg --name check -- make check")
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			self, err := needRex(env)
+			if err != nil {
+				return err
+			}
+			base := name
+			if base == "" {
+				slug := nonAlnumRe.ReplaceAllString(args[0], "-")
+				if len(slug) > 24 {
+					slug = slug[:24]
+				}
+				base = slug
+			}
+			terminal := base
+			if runSlug != "" {
+				terminal = looppkg.RunName(runSlug, base)
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return &cli.ExitError{Code: cli.ExitFail, Err: err}
+			}
+
+			client := newRexClient(env)
+			ctx := c.Context()
+			id, err := client.RunBlock(ctx, rex.RunBlockOptions{
+				Label:    terminal,
+				Cwd:      cwd,
+				KeepOpen: true,
+				Args:     args,
+			})
+			if err != nil {
+				return mustRex(env, err)
+			}
+			if runSlug != "" {
+				wsRoot, err := env.Root()
+				if err != nil {
+					return err
+				}
+				at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+				if err := looppkg.RecordBlock(wsRoot, runSlug, looppkg.BlockRecord{
+					ID:    id,
+					Label: terminal,
+					Role:  "bg",
+					Model: "-",
+					At:    at,
+				}); err != nil {
+					return &cli.ExitError{Code: cli.ExitFail, Err: err}
+				}
+				nameTabs(ctx, client, self, runSlug, id, looppkg.TabLabel(runSlug, terminal, "bg", args[0]))
+			}
+			_, err = fmt.Fprintf(env.Stdout, "%s started as %s: %s\n", id, terminal, strings.Join(args, " "))
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "terminal name")
+	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	return cmd
+}

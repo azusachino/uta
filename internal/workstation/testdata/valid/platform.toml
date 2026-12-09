@@ -1,0 +1,27 @@
+[repo.uta]
+url = "git@github.com:azusachino/uta.git"
+branch = "main"
+class = "personal"
+gist = "Personal Go CLI toolset."
+stack = ["Go", "mise", "Make"]
+
+[repo.gamma]
+url = "git@github.com:azusachino/gamma.git"
+branch = "main"
+gist = "Reading-status companion."
+stack = ["Go", "SQLite"]
+
+[repo.cpython]
+url = "git@github.com:azusachino/cpython.git"
+branch = "main"
+class = "external"
+gist = "Reference fork of CPython."
+stack = ["C", "Python"]
+
+[group]
+cli = ["uta", "gamma"]
+
+[ref.example]
+url = "git@github.com:example/ref.git"
+gist = "Ignored reference section."
+category = "misc"

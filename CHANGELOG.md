@@ -1,0 +1,33 @@
+# Changelog
+
+Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
+
+## Unreleased
+
+### Changed
+
+- **uta's own settings live in two config files.** What the tool knew about one setup moved out of the binary: the site list, the shared mise config with its pin exceptions, and the GitHub owner whose skill sources skip the cooldown into `uta.toml`; the model gateway and the variable holding its key, the commit address a lane uses, the login whose `run*` label starts a run, the protected paths, the roles and the per-repo policy into `runner.toml`. Both are read from `$XDG_CONFIG_HOME/uta/` (default `~/.config/uta/`) and then `<root>/.config/uta/`, decoding into one value so the root file overrides per key, and an unknown key is an error naming the file that carries it. The defaults name no setup: the gateway key comes from `UTA_GATEWAY_KEY`, lanes commit as `uta-runner@localhost`, and a `start_actor` nobody set starts no run. `uta loop`'s heavy lock and the runner's run records live under `~/.local/state/uta`, and `uta repo sync` names the workspace's own row after its directory. A `[site.<id>]` or `[toolchain]` entry may also name a catalog repo with `repo`, so its `dir`, `dist` or `shared` are relative to that checkout and the file never writes the `vendor/` layout down. A breaking change: `<root>/runner.toml` is no longer read, and a workspace needs these files before `uta site`, `uta toolchain check` and the runner verbs work ([decision 0006](docs/decisions/0006-configuration-files.md)).
+- **An open-source layout.** A README that says what uta is and how to install and configure it, a contributing guide, a security policy, and documentation that describes only uta. Documentation for commands that no longer exist (`loop rate`, `loop stats`) is gone.
+
+### Fixed
+
+- **A JSON receipt, report or review whose check command contains `;`.** A checks array is already structured, so `uta loop check` now reads each item as one entry — an object holds the command and its exit code as separate fields — instead of splitting the `;`-joined `checks:` line, where a `;` inside a command used to cut it in two and fail as `check:block-value`. The fenced block form is unchanged.
+
+## 0.3.0 — 2026-12-09 (retracted)
+
+Retracted in `go.mod`: these versions were published before the configuration rework and are not supported; use a later version.
+
+### Changed
+
+- **The command is `uta`.** The binary, every subcommand, the runner binary (`uta-runner`), its state directory (`~/.local/state/uta`) and the lane ref namespace (`refs/uta/lane`) now carry the project's name. A breaking change: the environment variables are `UTA_ROOT`, `UTA_NET_TIMEOUT`, `UTA_RUNNER_AUTHORS`, `UTA_RUNNER_MODELS`, `UTA_DIRTY_WORKTREE` and `UTA_EXTRA`, and earlier names are not read.
+
+## 0.2.3 — 2026-12-09 (retracted)
+
+Retracted in `go.mod`: these versions were published before the configuration rework and are not supported; use a later version.
+
+The first public release, under the MIT license.
+
+### Added
+
+- **Receipts, reports and reviews as JSON files.** `uta loop check` and `capture` read a file holding one JSON object with a `kind`, through the same rules and error codes as the fenced block. An agent can write its result as a record rather than hand-formatted `key: value` lines; screen capture still reads the fenced block.
+- **SHA-256 repositories.** A full commit name may be 40 or 64 hex digits wherever uta checks one: receipts, reports, reviews, scope blocks, the run record and skill pins.

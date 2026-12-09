@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/azusachino/uta/blob/main/docs/run-record.events.schema.json",
+  "title": "uta loop run record event (v1)",
+  "description": "Schema for one JSONL line in .tmp/<task>/run.jsonl.",
+  "oneOf": [
+    { "$ref": "#/$defs/runEvent" },
+    { "$ref": "#/$defs/sliceEvent" },
+    { "$ref": "#/$defs/laneEvent" },
+    { "$ref": "#/$defs/dispatchEvent" },
+    { "$ref": "#/$defs/roundEvent" },
+    { "$ref": "#/$defs/noteEvent" },
+    { "$ref": "#/$defs/boundEvent" },
+    { "$ref": "#/$defs/stopEvent" },
+    { "$ref": "#/$defs/closeEvent" }
+  ],
+  "$defs": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "eventId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "fullSha": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{40}$"
+    },
+    "checkEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cmd", "exit"],
+      "properties": {
+        "cmd": { "type": "string", "minLength": 1 },
+        "exit": { "type": "integer", "minimum": 0, "maximum": 3 }
+      }
+    },
+    "runEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "run"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "run" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "run": { "type": "string", "minLength": 1 },
+        "goal": { "type": "string" },
+        "goal_done_when": { "type": "string" },
+        "owning_record": { "type": "string" },
+        "host": { "type": "string" },
+        "clock": { "type": "string" }
+      }
+    },
+    "sliceEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "slice", "status"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "slice" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "slice": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string" },
+        "done_when": { "type": "string" },
+        "lane": { "type": "string" },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "working", "done", "blocked", "stopped"]
+        },
+        "commit": {
+          "oneOf": [
+            { "$ref": "#/$defs/fullSha" },
+            { "const": "none" }
+          ]
+        },
+        "pr": { "type": "string" }
+      }
+    },
+    "laneEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "lane", "status"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "lane" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "lane": { "type": "string", "minLength": 1 },
+        "worktree": { "type": "string" },
+        "base": { "$ref": "#/$defs/fullSha" },
+        "owns": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deny": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["working", "done", "idle", "blocked", "stopped", "removed", "merged", "parked"]
+        }
+      }
+    },
+    "dispatchEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "lane", "role", "model", "block"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "dispatch" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "lane": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "block": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string" }
+      }
+    },
+    "roundEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "slice", "round", "role", "model", "verdict"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "round" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "slice": { "type": "integer", "minimum": 1 },
+        "round": { "type": "integer", "minimum": 1 },
+        "role": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "verdict": {
+          "type": "string",
+          "enum": ["done", "progress", "waiting", "blocked", "PASS", "FAIL", "UNPROVEN", "APPROVE", "REQUEST_CHANGES"]
+        },
+        "commit": {
+          "oneOf": [
+            { "$ref": "#/$defs/fullSha" },
+            { "const": "none" }
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/checkEntry" }
+        },
+        "cost": { "type": "integer", "minimum": 0 },
+        "lane": { "type": "string" },
+        "block": { "type": "string" }
+      }
+    },
+    "noteEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "text"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "note" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "text": { "type": "string", "minLength": 1 },
+        "by": { "type": "string" }
+      }
+    },
+    "boundEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "slice", "gate", "fail", "max"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "bound" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "slice": { "type": "integer", "minimum": 1 },
+        "gate": { "type": "string", "minLength": 1 },
+        "fail": { "type": "integer", "minimum": 0 },
+        "max": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "stopEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "bound", "proved"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "stop" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "bound": { "type": "string", "minLength": 1 },
+        "proved": { "type": "string", "minLength": 1 }
+      }
+    },
+    "closeEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "at", "kind", "block"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": { "const": "close" },
+        "id": { "$ref": "#/$defs/eventId" },
+        "block": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

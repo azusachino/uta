@@ -1,0 +1,244 @@
+package loop
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/azusachino/uta/internal/cli"
+	looppkg "github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/rex"
+	"github.com/spf13/cobra"
+)
+
+var positiveIntRe = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// pausedOnBackgroundTask answers whether a block's own background task still runs.
+// A pi worker ends its turn while that task keeps going, so its status says done
+// (or idle) while the work continues, and the footer is the only evidence left.
+// without this, wait reports STALL and the lead nudges a working lane.
+func pausedOnBackgroundTask(ctx context.Context, client *rex.Client, block string) bool {
+	if block == "" {
+		return false
+	}
+	screen, err := client.Capture(ctx, block)
+	if err != nil {
+		return false
+	}
+	return looppkg.PausedOnBackgroundTask(screen)
+}
+
+type idleExpiry struct {
+	block  string
+	seq    int
+	reason string
+}
+
+func waitCommand(env *cli.Env) *cobra.Command {
+	var (
+		timeout string
+		runSlug string
+	)
+	cmd := &cobra.Command{
+		Use:   "wait",
+		Short: "Wait for the next watched block to stop working or a check-in timeout",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if !positiveIntRe.MatchString(timeout) {
+				fmt.Fprintf(env.Stderr, "wait:bad-timeout: --timeout must be a positive integer of seconds (got %q)\n", timeout)
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			seconds, err := strconv.Atoi(timeout)
+			if err != nil || seconds <= 0 {
+				fmt.Fprintf(env.Stderr, "wait:bad-timeout: --timeout must be a positive integer of seconds (got %q)\n", timeout)
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+
+			self, err := needRex(env)
+			if err != nil {
+				return err
+			}
+			client := newRexClient(env)
+			waitCtx, cancelWait := context.WithCancel(c.Context())
+			defer cancelWait()
+
+			rc, waitFn, err := client.Events(waitCtx, self)
+			if err != nil {
+				return mustRex(env, err)
+			}
+
+			linesCh := make(chan string, 16)
+			scanDone := make(chan struct{})
+			go func() {
+				defer close(scanDone)
+				defer close(linesCh)
+				scanner := bufio.NewScanner(rc)
+				scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+				for scanner.Scan() {
+					select {
+					case linesCh <- scanner.Text():
+					case <-waitCtx.Done():
+						return
+					}
+				}
+			}()
+
+			stopStream := func() {
+				cancelWait()
+				_ = rc.Close()
+				<-scanDone
+				if waitFn != nil {
+					_ = waitFn()
+				}
+			}
+
+			finish := func(code int, msg string) error {
+				stopStream()
+				if _, wErr := fmt.Fprintln(env.Stdout, msg); wErr != nil {
+					return wErr
+				}
+				if code != cli.ExitOK {
+					return &cli.ExitError{Code: code}
+				}
+				return nil
+			}
+
+			overall := time.NewTimer(time.Duration(seconds) * time.Second)
+			defer overall.Stop()
+
+			// Wait for the subscription's own client_connected line before snapshotting the board.
+			select {
+			case _, ok := <-linesCh:
+				if !ok {
+					return finish(cli.ExitUsage, "rex events ended")
+				}
+			case <-overall.C:
+				return finish(cli.ExitOK, "timeout: a check-in — read the board, then wait again")
+			case <-c.Context().Done():
+				return finish(cli.ExitFail, "rex events ended")
+			}
+
+			snapshotWatched := func() (map[string]string, map[string]bool, error) {
+				terminals, err := rexTerminals(waitCtx, env, client, runSlug)
+				if err != nil {
+					return nil, nil, err
+				}
+				names := make(map[string]string)
+				watched := make(map[string]bool)
+				for _, t := range terminals {
+					if !looppkg.IsWorking(t) {
+						continue
+					}
+					label := t.Address
+					if t.Name != nil && *t.Name != "" {
+						label = *t.Name
+					}
+					names[t.Address] = label
+					watched[t.Address] = true
+				}
+				return names, watched, nil
+			}
+
+			names, watched, err := snapshotWatched()
+			if err != nil {
+				stopStream()
+				return err
+			}
+			if len(watched) == 0 {
+				stallTimer := time.NewTimer(idleGrace)
+			stallWait:
+				for {
+					select {
+					case <-stallTimer.C:
+						break stallWait
+					case _, ok := <-linesCh:
+						if !ok {
+							stallTimer.Stop()
+							return finish(cli.ExitUsage, "rex events ended")
+						}
+					case <-overall.C:
+						stallTimer.Stop()
+						return finish(cli.ExitOK, "timeout: a check-in — read the board, then wait again")
+					case <-c.Context().Done():
+						stallTimer.Stop()
+						return finish(cli.ExitFail, "rex events ended")
+					}
+				}
+				names, watched, err = snapshotWatched()
+				if err != nil {
+					stopStream()
+					return err
+				}
+				if len(watched) == 0 {
+					return finish(cli.ExitStop, "STALL: nothing is working — settle the board instead of waiting")
+				}
+			}
+
+			doneCh := make(chan struct{})
+			defer close(doneCh)
+			idleSeq := make(map[string]int)
+			idleTimers := make(map[string]*time.Timer)
+			defer func() {
+				for _, t := range idleTimers {
+					t.Stop()
+				}
+			}()
+			idleCh := make(chan idleExpiry, 16)
+
+			for {
+				select {
+				case line, ok := <-linesCh:
+					if !ok {
+						return finish(cli.ExitUsage, "rex events ended")
+					}
+					ev := looppkg.ParseNewsEvent(line, watched)
+					if ev == nil {
+						continue
+					}
+					idleSeq[ev.Block]++
+					if t, exists := idleTimers[ev.Block]; exists {
+						t.Stop()
+						delete(idleTimers, ev.Block)
+					}
+
+					if ev.Kind == "closed" || ev.Kind == "exit" {
+						return finish(cli.ExitOK, fmt.Sprintf("%s: %s", names[ev.Block], ev.Reason))
+					}
+					if ev.Kind != "status" || ev.State == "working" || ev.State == "running" {
+						continue
+					}
+					seq := idleSeq[ev.Block]
+					blockID := ev.Block
+					reason := ev.Reason
+					idleTimers[blockID] = time.AfterFunc(idleGrace, func() {
+						select {
+						case idleCh <- idleExpiry{block: blockID, seq: seq, reason: reason}:
+						case <-doneCh:
+						}
+					})
+
+				case expired := <-idleCh:
+					if idleSeq[expired.block] != expired.seq {
+						continue
+					}
+					if pausedOnBackgroundTask(waitCtx, client, expired.block) {
+						continue
+					}
+					return finish(cli.ExitOK, fmt.Sprintf("%s: %s", names[expired.block], expired.reason))
+
+				case <-overall.C:
+					return finish(cli.ExitOK, "timeout: a check-in — read the board, then wait again")
+
+				case <-c.Context().Done():
+					return finish(cli.ExitFail, "rex events ended")
+				}
+			}
+		},
+	}
+	cmd.Flags().StringVar(&timeout, "timeout", "180", "check-in timeout in seconds")
+	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	return cmd
+}

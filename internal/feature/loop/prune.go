@@ -1,0 +1,113 @@
+package loop
+
+import (
+	"fmt"
+
+	"github.com/azusachino/uta/internal/cli"
+	looppkg "github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/rex"
+	"github.com/spf13/cobra"
+)
+
+// rexTerminalCreator is the only block creator prune may close: a rex terminal block.
+const rexTerminalCreator = "com.superlogical.terminal"
+
+func pruneCommand(env *cli.Env) *cobra.Command {
+	var (
+		runSlug string
+		apply   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "prune --run <task> [--apply]",
+		Short: "Close this run's finished blocks; a dry run unless --apply",
+		Long: `Close the blocks this run started that are no longer working.
+
+prune reads .tmp/<task>/blocks and the rex board, and closes only blocks recorded
+for this run whose program exited or whose status is done, idle or finished.
+
+It never closes the lead's own block (REX_BLOCK), a block recorded with role lead,
+a block in a working state, or a window this run did not open.
+
+Without --apply it prints what it would close and closes nothing.`,
+		Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if runSlug == "" {
+				fmt.Fprintln(env.Stderr, "prune needs a run: uta loop prune --run <task> [--apply]")
+				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			self, err := needRex(env)
+			if err != nil {
+				return err
+			}
+			wsRoot, err := env.Root()
+			if err != nil {
+				return err
+			}
+			blocks, ok := looppkg.ReadBlocks(wsRoot, runSlug)
+			if !ok {
+				fmt.Fprintf(env.Stderr, "prune:no-run-record: no .tmp/%s/blocks; nothing to close\n", runSlug)
+				return printPrune(env, nil, apply)
+			}
+
+			ctx := c.Context()
+			client := newRexClient(env)
+			listed, err := client.ListBlocks(ctx)
+			if err != nil {
+				return mustRex(env, err)
+			}
+			board := make(map[string]rex.Block, len(listed))
+			for _, b := range listed {
+				board[b.BlockID] = b
+			}
+
+			rows := make([]looppkg.PruneRow, 0, len(blocks))
+			for _, rec := range blocks {
+				if rec.ID == self || rec.Role == "lead" {
+					continue
+				}
+				b, found := board[rec.ID]
+				if !found {
+					continue
+				}
+				if b.CreatorName != "" && b.CreatorName != rexTerminalCreator {
+					continue
+				}
+				proc, err := client.BlockProcess(ctx, rec.ID)
+				if err != nil {
+					continue
+				}
+				records, err := client.BlockProgramStatus(ctx, rec.ID)
+				if err != nil {
+					records = nil
+				}
+				state, settled := looppkg.PruneState(looppkg.RexTerminal(rec.ID, b.Label, toLoopProcess(proc), toLoopStatuses(records)))
+				if !settled {
+					continue
+				}
+				label := rec.Label
+				if b.Label != nil && *b.Label != "" {
+					label = *b.Label
+				}
+				if apply {
+					if err := client.CloseBlock(ctx, rec.ID); err != nil {
+						if printErr := printPrune(env, rows, true); printErr != nil {
+							return printErr
+						}
+						fmt.Fprintf(env.Stderr, "prune:close-failed: %s %s\n", rec.ID, label)
+						return mustRex(env, err)
+					}
+				}
+				rows = append(rows, looppkg.PruneRow{ID: rec.ID, Label: label, State: state})
+			}
+			return printPrune(env, rows, apply)
+		},
+	}
+	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	cmd.Flags().BoolVar(&apply, "apply", false, "close the blocks instead of only listing them")
+	return cmd
+}
+
+func printPrune(env *cli.Env, rows []looppkg.PruneRow, applied bool) error {
+	_, err := fmt.Fprint(env.Stdout, looppkg.RenderPrune(rows, applied))
+	return err
+}
