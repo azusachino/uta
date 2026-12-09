@@ -24,6 +24,7 @@ uta's first slice allowed no dependencies beyond `cobra` and `BurntSushi/toml`. 
 | `github.com/google/shlex` | Shell-style tokenizing of role launch commands |
 | `gopkg.in/yaml.v3` | YAML frontmatter in role templates |
 | `golang.org/x/term` | The terminal probe in `internal/tui`; a file-mode check cannot tell a tty from `/dev/null` |
+| `charm.land/bubbletea/v2` | The live `uta loop board` model; an Elm-style loop keeps refresh, keys and rendering out of the command |
 | `text/tabwriter` (stdlib) | Column-aligned tables (`internal/table`) |
 
 ## Replacements made
