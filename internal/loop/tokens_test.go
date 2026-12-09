@@ -108,3 +108,28 @@ func TestIsTrustDialog(t *testing.T) {
 		}
 	})
 }
+
+func TestIsFolderTrustDialog(t *testing.T) {
+	// The dialog is recognised whatever directories are trusted: a fresh agent shows it
+	// before it reports any status, and dispatch and wait need it for an unlisted cwd.
+	t.Run("matches claude and agy dialogs without a trusted-dir list", func(t *testing.T) {
+		claude := "Quick safety check: Is this a project you created or one you trust?\n❯ 1. Yes, I trust this folder\n  2. No, exit\n"
+		agy := "Do you trust the files in this folder?\n[Yes]  No\n"
+		if !loop.IsFolderTrustDialog("claude", claude) {
+			t.Fatal("expected claude trust dialog to match")
+		}
+		if !loop.IsFolderTrustDialog("agy", agy) {
+			t.Fatal("expected agy trust dialog to match")
+		}
+	})
+
+	t.Run("ignores other clis and non-dialog screens", func(t *testing.T) {
+		agy := "Do you trust the files in this folder?\n[Yes]  No\n"
+		if loop.IsFolderTrustDialog("pi", agy) {
+			t.Fatal("expected pi not to trigger trust dialog")
+		}
+		if loop.IsFolderTrustDialog("claude", "Normal prompt > working on trust logic") {
+			t.Fatal("expected normal prompt mentioning trust not to trigger")
+		}
+	})
+}

@@ -19,6 +19,16 @@ import (
 	"github.com/azusachino/uta/internal/sys"
 )
 
+// TestMain shortens the folder-trust window for the whole package: a fake block never shows a
+// dialog or a status, so every dispatch of an agent would otherwise wait out the real 10 s.
+// Tests that exercise the window set their own timing.
+func TestMain(m *testing.M) {
+	restore := loop.SetTimingForTest(50*time.Millisecond, 5*time.Millisecond, 5*time.Second)
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
 type scriptedStreamRunner struct {
 	*sys.FakeRunner
 	stream func(ctx context.Context, cmd sys.Cmd) (io.ReadCloser, func() error, error)
@@ -397,6 +407,119 @@ func TestDispatchAutoTrust(t *testing.T) {
 	})
 }
 
+func TestDispatchTrustDialogNotAccepted(t *testing.T) {
+	restore := loop.SetTimingForTest(50*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond)
+	defer restore()
+
+	claudeDialog := "Quick safety check: Is this a project you created or one you trust?\n1. Yes, I trust this folder\n2. No, exit\n"
+	agyDialog := "Do you trust the files in this folder?\nYes  No\n"
+
+	// dispatchWith runs dispatch of a role whose command is command, against a block whose
+	// capture screens are screen, and returns the exit code, stderr and the send-key calls made.
+	dispatchWith := func(t *testing.T, command, screen string, laneRecorded bool, statusReported bool) (int, string, string, int, [][]string) {
+		t.Helper()
+		t.Setenv("REX_BLOCK", "lead")
+		ws := makeFakeWorkstation(t)
+		laneDir := filepath.Join(ws, ".worktrees", "uta-go-s3a")
+		if err := os.MkdirAll(laneDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if laneRecorded {
+			if err := looppkg.RecordLanePath(ws, "uta-go", laneDir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeRoleFixture(t, ws, "writer", command, "Write.")
+
+		status := `{"records":[]}`
+		if statusReported {
+			status = `{"records":[{"state":"working"}]}`
+		}
+		captures := 0
+		fake := &sys.FakeRunner{
+			Handler: func(_ context.Context, cmd sys.Cmd) (sys.Result, error) {
+				if cmd.Name != "rex" || len(cmd.Args) == 0 {
+					return sys.Result{}, nil
+				}
+				switch cmd.Args[0] {
+				case "run":
+					return sys.Result{Stdout: `{"block_ids":["block:77"]}`}, nil
+				case "block":
+					if len(cmd.Args) >= 5 && cmd.Args[1] == "call" && cmd.Args[4] == "program_status" {
+						return sys.Result{Stdout: status}, nil
+					}
+					return sys.Result{Stdout: `{"blocks":[]}`}, nil
+				case "window":
+					return sys.Result{Stdout: `{"windows":[]}`}, nil
+				case "capture":
+					captures++
+					return sys.Result{Stdout: screen}, nil
+				case "send-key":
+					return sys.Result{}, nil
+				}
+				return sys.Result{}, nil
+			},
+		}
+
+		code, stdout, stderr := runLoopCmd(&cli.Env{
+			Runner:  fake,
+			RootDir: ws,
+			Now:     func() time.Time { return time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC) },
+		}, "dispatch", "writer", "do x", "--run", "uta-go", "--name", "s3a", "--cwd", laneDir)
+
+		var keyCalls [][]string
+		for _, c := range fake.Calls() {
+			if len(c.Args) > 0 && c.Args[0] == "send-key" {
+				keyCalls = append(keyCalls, c.Args)
+			}
+		}
+		return code, stdout, stderr, captures, keyCalls
+	}
+
+	t.Run("a dialog nobody answered exits 3 with loop:trust-dialog and keeps the dispatch recorded", func(t *testing.T) {
+		code, stdout, stderr, _, keyCalls := dispatchWith(t, "claude --permission-mode auto --model opus", claudeDialog, false, false)
+		if code != cli.ExitStop {
+			t.Fatalf("code=%d, want %d; stderr=%q", code, cli.ExitStop, stderr)
+		}
+		if want := "loop:trust-dialog block:77: claude asks to trust "; !strings.Contains(stderr, want) {
+			t.Fatalf("stderr=%q, want %q", stderr, want)
+		}
+		if !strings.Contains(stderr, "uta loop read block:77") || !strings.Contains(stderr, "uta loop keys block:77 down enter (claude) or enter (agy)") {
+			t.Fatalf("stderr=%q, want the read and keys hints", stderr)
+		}
+		if !strings.Contains(stdout, "block:77 started as") {
+			t.Fatalf("stdout=%q, want the started line: the agent did start", stdout)
+		}
+		if len(keyCalls) != 0 {
+			t.Fatalf("keyCalls=%v, want none: an unrecorded lane's dialog is not auto-accepted", keyCalls)
+		}
+	})
+
+	t.Run("an agy dialog outside a recorded lane names the enter answer", func(t *testing.T) {
+		code, _, stderr, _, _ := dispatchWith(t, "agy --mode auto --model gemini-4-hydrogen-medium", agyDialog, false, false)
+		if code != cli.ExitStop || !strings.Contains(stderr, "loop:trust-dialog block:77: agy asks to trust") || !strings.Contains(stderr, "or enter (agy)") {
+			t.Fatalf("code=%d stderr=%q", code, stderr)
+		}
+	})
+
+	t.Run("no dialog leaves dispatch unchanged", func(t *testing.T) {
+		code, stdout, stderr, _, keyCalls := dispatchWith(t, "claude --permission-mode auto --model opus", "booting...\n", false, false)
+		if code != 0 || stderr != "" || len(keyCalls) != 0 || !strings.Contains(stdout, "block:77 started as") {
+			t.Fatalf("code=%d stdout=%q stderr=%q keyCalls=%v", code, stdout, stderr, keyCalls)
+		}
+	})
+
+	t.Run("a block that reports a status stops the trust window at once", func(t *testing.T) {
+		code, _, stderr, captures, _ := dispatchWith(t, "claude --permission-mode auto --model opus", "booting...\n", false, true)
+		if code != 0 || stderr != "" {
+			t.Fatalf("code=%d stderr=%q", code, stderr)
+		}
+		if captures != 1 {
+			t.Fatalf("captures=%d, want 1: a reported status ends the window", captures)
+		}
+	})
+}
+
 func TestWaitCommandGrace(t *testing.T) {
 	// TS: autoloop-cli.test.ts :: "I7: wait --timeout rejects non-positive-integers with exit 2 and wait:bad-timeout"
 	t.Run("I7: wait --timeout rejects non-positive-integers with exit 2 and wait:bad-timeout", func(t *testing.T) {
@@ -688,6 +811,50 @@ func TestWaitCommandGrace(t *testing.T) {
 
 	// a pi worker ends its turn while its own background task keeps
 	// running, so wait must not read the finished status as STALL or as the end.
+	t.Run("a silent block that shows a folder-trust dialog returns at once with exit 3", func(t *testing.T) {
+		restore := loop.SetTimingForTest(10*time.Second, 5*time.Millisecond, 10*time.Second)
+		defer restore()
+
+		t.Setenv("REX_BLOCK", "lead")
+		ws := makeFakeWorkstation(t)
+		fake := &sys.FakeRunner{
+			Handler: func(_ context.Context, cmd sys.Cmd) (sys.Result, error) {
+				if cmd.Name != "rex" || len(cmd.Args) == 0 {
+					return sys.Result{}, nil
+				}
+				switch cmd.Args[0] {
+				case "block":
+					if len(cmd.Args) >= 2 && cmd.Args[1] == "ls" {
+						return sys.Result{Stdout: `{"blocks":[{"block_id":"b1","label":"r-v1"}]}`}, nil
+					}
+					if len(cmd.Args) >= 5 && cmd.Args[1] == "call" && cmd.Args[4] == "process" {
+						return sys.Result{Stdout: `{"last_exit":null,"foreground":{"invoked_path":"/bin/claude","cwd":"/ws"}}`}, nil
+					}
+					if len(cmd.Args) >= 5 && cmd.Args[1] == "call" && cmd.Args[4] == "program_status" {
+						return sys.Result{Stdout: `{"records":[]}`}, nil
+					}
+				case "capture":
+					return sys.Result{Stdout: "Quick safety check: Is this a project you created or one you trust?\n1. Yes, I trust this folder\n2. No, exit\n"}, nil
+				}
+				return sys.Result{}, nil
+			},
+		}
+		sr := pipeStream(fake, nil)
+
+		start := time.Now()
+		code, stdout, stderr := runLoopCmd(&cli.Env{Runner: sr, RootDir: ws}, "wait", "--timeout", "30")
+		elapsed := time.Since(start)
+		if code != cli.ExitStop || stderr != "" {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if want := "loop:trust-dialog b1: claude asks to trust /ws;"; !strings.Contains(stdout, want) {
+			t.Fatalf("stdout=%q, want %q", stdout, want)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("wait waited on a blocked block: elapsed=%v", elapsed)
+		}
+	})
+
 	t.Run("a block paused on its own background task keeps wait waiting", func(t *testing.T) {
 		grace := 60 * time.Millisecond
 		restore := loop.SetTimingForTest(10*time.Second, 5*time.Millisecond, grace)

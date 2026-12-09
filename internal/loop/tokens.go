@@ -147,9 +147,6 @@ func sameOrResolvedDir(a, b string) bool {
 // IsTrustDialog reports whether screen shows cli's ("agy" or "claude") folder-trust dialog
 // for a directory listed in trustedDirs.
 func IsTrustDialog(cli, screen, cwd string, trustedDirs []string) bool {
-	if cli != "agy" && cli != "claude" {
-		return false
-	}
 	if len(trustedDirs) == 0 {
 		return false
 	}
@@ -161,6 +158,16 @@ func IsTrustDialog(cli, screen, cwd string, trustedDirs []string) bool {
 		}
 	}
 	if !dirTrusted {
+		return false
+	}
+	return IsFolderTrustDialog(cli, screen)
+}
+
+// IsFolderTrustDialog reports whether screen shows cli's ("agy" or "claude") folder-trust
+// dialog, whatever directories are trusted. It is what a fresh agent shows before it reports
+// any program status.
+func IsFolderTrustDialog(cli, screen string) bool {
+	if cli != "agy" && cli != "claude" {
 		return false
 	}
 
