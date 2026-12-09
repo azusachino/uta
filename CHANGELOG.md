@@ -12,6 +12,7 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Changed
 
+- **Progress is one renderer, not a copy per verb.** `uta repo sync` and `uta repo refs` now draw their bar through `internal/tui` (`Progress.Step`/`Done`) instead of a private pair of helpers, so the next surface that shows work has one place to grow; the bar is unchanged on a terminal, writes nothing to a redirected stream, and `0`-entry or over-counted runs clamp instead of dividing by zero.
 - **The repo progress bar uses the shared terminal probe.** `uta repo sync` and `uta repo refs` no longer carry a private file-mode check, so a character device such as `/dev/null` no longer receives carriage-return frames; output on a real terminal is unchanged.
 
 ### Fixed
