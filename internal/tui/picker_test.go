@@ -9,7 +9,7 @@ import (
 )
 
 func pickerFixture() PickerModel {
-	return NewPicker("choose a repo", []PickerItem{
+	return NewPicker(PlainChrome(), "choose a repo", []PickerItem{
 		{Value: "uta", Title: "uta", Desc: "personal CLI"},
 		{Value: "harus-nix", Title: "harus-nix", Desc: "nix flake"},
 	}, 60, 12)
@@ -168,7 +168,7 @@ func TestPickerViewNamesItsRows(t *testing.T) {
 }
 
 func TestPickerDefaultsAMissingTitleToItsValue(t *testing.T) {
-	m := NewPicker("t", []PickerItem{{Value: "uta"}}, 0, 0)
+	m := NewPicker(PlainChrome(), "t", []PickerItem{{Value: "uta"}}, 0, 0)
 	if items := m.list.Items(); len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}

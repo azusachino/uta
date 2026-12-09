@@ -12,6 +12,7 @@ import (
 
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/tui"
 )
 
 // defaultBoardInterval is how often a live board re-reads the blocks. A terminal
@@ -28,6 +29,9 @@ type boardFetcher func(ctx context.Context) ([]looppkg.Terminal, int, error)
 
 type boardModel struct {
 	fetch    boardFetcher
+	chrome   tui.Chrome
+	runSlug  string
+	width    int
 	interval time.Duration
 	rows     []looppkg.Terminal
 	unread   int
@@ -40,11 +44,18 @@ type boardModel struct {
 
 // newBoardModel starts from rows the caller already read, so the first frame is
 // the board rather than an empty screen.
-func newBoardModel(fetch boardFetcher, interval time.Duration, rows []looppkg.Terminal, unread int) boardModel {
+func newBoardModel(fetch boardFetcher, interval time.Duration, rows []looppkg.Terminal, unread int, chrome tui.Chrome, runSlug string) boardModel {
 	if interval <= 0 {
 		interval = defaultBoardInterval
 	}
-	return boardModel{fetch: fetch, interval: interval, rows: rows, unread: unread}
+	return boardModel{
+		fetch:    fetch,
+		interval: interval,
+		rows:     rows,
+		unread:   unread,
+		chrome:   chrome,
+		runSlug:  runSlug,
+	}
 }
 
 func (m boardModel) Init() tea.Cmd { return m.tick() }
@@ -76,6 +87,9 @@ func (m boardModel) refresh() tea.Cmd {
 
 func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		return m, nil
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "esc", "ctrl+c":
@@ -110,15 +124,33 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m boardModel) View() tea.View {
 	var b strings.Builder
+	b.WriteString(m.chrome.Title(m.heading()))
+	b.WriteString("\n\n")
 	if m.err != nil {
-		fmt.Fprintf(&b, "board: %v\n\n", m.err)
+		fmt.Fprintf(&b, "%s\n\n", m.chrome.State("failed")+" "+m.err.Error())
 	}
 	if m.unread > 0 {
-		fmt.Fprintf(&b, "board: %d block(s) unreadable this pass\n\n", m.unread)
+		fmt.Fprintf(&b, "%s\n\n", m.chrome.Dim(fmt.Sprintf("%d block(s) unreadable this pass", m.unread)))
 	}
-	b.WriteString(looppkg.RenderBoard(m.rows))
-	b.WriteString("\n\nq quit · r refresh")
+
+	// The rows are the table the printed board draws, cut to the window so a
+	// narrow terminal wraps nothing.
+	for _, line := range strings.Split(looppkg.RenderBoard(m.rows), "\n") {
+		b.WriteString(tui.Fit(line, m.width))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(m.chrome.Footer("q quit", "r refresh"))
 	return tea.NewView(b.String())
+}
+
+// heading says what the table below is, and how much of it there is.
+func (m boardModel) heading() string {
+	scope := "every block"
+	if m.runSlug != "" {
+		scope = "run " + m.runSlug
+	}
+	return fmt.Sprintf("board · %s · %d lane(s)", scope, len(m.rows))
 }
 
 // errText turns a read failure into something a view can show. rex verbs report

@@ -18,7 +18,7 @@ func pagerFixture() PagerModel {
 		lines[i] = "line"
 	}
 	lines[41] = "needle here"
-	return NewPager("block:w1", strings.Join(lines, "\n"), 80, 10)
+	return NewPager(PlainChrome(), "block:w1", strings.Join(lines, "\n"), 80, 10)
 }
 
 func TestPagerScrollsAndQuits(t *testing.T) {
@@ -93,7 +93,7 @@ func TestPagerResizes(t *testing.T) {
 
 func TestPagerKeepsTheTextVerbatim(t *testing.T) {
 	text := "a\tb\n\n  c  \n"
-	m := NewPager("t", text, 80, 10)
+	m := NewPager(PlainChrome(), "t", text, 80, 10)
 	if got := m.view.GetContent(); got != strings.TrimRight(text, "\n") {
 		t.Fatalf("content = %q, want the text unchanged", got)
 	}

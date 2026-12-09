@@ -15,6 +15,7 @@ import (
 // and quits with q; the text itself is never rewritten, so what a person reads is
 // byte-for-byte what the command produced.
 type PagerModel struct {
+	chrome   Chrome
 	view     viewport.Model
 	input    textinput.Model
 	lines    []string
@@ -25,7 +26,7 @@ type PagerModel struct {
 
 // NewPager builds a pager for text. A size of zero is replaced by a readable
 // default, which is what a caller without a window size gets.
-func NewPager(title, text string, width, height int) PagerModel {
+func NewPager(chrome Chrome, title, text string, width, height int) PagerModel {
 	if width <= 0 {
 		width = 80
 	}
@@ -40,7 +41,7 @@ func NewPager(title, text string, width, height int) PagerModel {
 	input.Prompt = "/"
 	input.CharLimit = 120
 
-	return PagerModel{view: vp, input: input, lines: lines, title: title}
+	return PagerModel{chrome: chrome, view: vp, input: input, lines: lines, title: title}
 }
 
 func (m PagerModel) Init() tea.Cmd { return nil }
@@ -106,22 +107,22 @@ func (m *PagerModel) jumpTo(query string) {
 }
 
 func (m PagerModel) View() tea.View {
-	status := m.title
+	status := m.chrome.Title(m.title)
 	if m.input.Focused() {
 		status = m.input.View()
 	} else if m.search != "" && !m.searched {
-		status = fmt.Sprintf("%s · no match for %q", m.title, m.search)
+		status = fmt.Sprintf("%s %s", m.chrome.Title(m.title), m.chrome.State("failed")+" no match for "+m.search)
 	} else if m.search != "" {
-		status = fmt.Sprintf("%s · /%s", m.title, m.search)
+		status = fmt.Sprintf("%s %s", m.chrome.Title(m.title), m.chrome.Dim("/"+m.search))
 	}
 	percent := int(m.view.ScrollPercent() * 100)
-	return tea.NewView(fmt.Sprintf("%s\n%s  [%d%%]", m.view.View(), status, percent))
+	return tea.NewView(fmt.Sprintf("%s\n%s %s", m.view.View(), status, m.chrome.Dim(fmt.Sprintf("[%d%%] · / search · q quit", percent))))
 }
 
 // RunPager shows text on the environment's streams. A caller reaches here only
 // after Interactive said so.
 func RunPager(env *cli.Env, title, text string, width, height int) error {
-	m := NewPager(title, text, width, height)
+	m := NewPager(NewChrome(env), title, text, width, height)
 	if m.view.Width() == 0 {
 		return nil
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
+	"github.com/azusachino/uta/internal/tui"
 )
 
 func rows(name string) []looppkg.Terminal {
@@ -38,7 +39,7 @@ func TestBoardModelKeepsRowsOnFailedRead(t *testing.T) {
 	fetch := func(context.Context) ([]looppkg.Terminal, int, error) {
 		return nil, 0, errors.New("rex is unreachable")
 	}
-	m := newBoardModel(fetch, time.Second, rows("run-w1"), 0)
+	m := newBoardModel(fetch, time.Second, rows("run-w1"), 0, tui.PlainChrome(), "demo")
 
 	_, cmd := m.Update(boardTickMsg{gen: m.gen})
 	next, cmd := m.Update(readMsg(t, cmd))
@@ -60,7 +61,7 @@ func TestBoardModelKeepsRowsOnFailedRead(t *testing.T) {
 // after a read started: the generation guards both the tick and its result.
 func TestBoardModelManualReadReplacesThePendingTick(t *testing.T) {
 	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }
-	m := newBoardModel(fetch, time.Second, nil, 0)
+	m := newBoardModel(fetch, time.Second, nil, 0, tui.PlainChrome(), "")
 	oldGen := m.gen
 
 	// A read is in flight behind this tick.
@@ -93,7 +94,7 @@ func TestBoardModelManualReadReplacesThePendingTick(t *testing.T) {
 
 func TestBoardModelReportsUnreadableBlocks(t *testing.T) {
 	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return rows("a"), 3, nil }
-	m := newBoardModel(fetch, time.Second, nil, 0)
+	m := newBoardModel(fetch, time.Second, nil, 0, tui.PlainChrome(), "")
 	_, cmd := m.Update(boardTickMsg{gen: m.gen})
 	next, _ := m.Update(readMsg(t, cmd))
 	if view := next.(boardModel).View().Content; !strings.Contains(view, "3 block(s) unreadable") {
@@ -117,7 +118,7 @@ func TestErrTextKeepsTheDetailWrittenToStderr(t *testing.T) {
 
 func TestBoardModelQuitsAndRefreshesOnKeys(t *testing.T) {
 	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }
-	m := newBoardModel(fetch, time.Second, nil, 0)
+	m := newBoardModel(fetch, time.Second, nil, 0, tui.PlainChrome(), "")
 
 	for _, tc := range []struct {
 		key  tea.KeyPressMsg
@@ -141,7 +142,7 @@ func TestBoardModelQuitsAndRefreshesOnKeys(t *testing.T) {
 }
 
 func TestBoardModelIgnoresUnrelatedMessages(t *testing.T) {
-	m := newBoardModel(func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }, time.Second, nil, 0)
+	m := newBoardModel(func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }, time.Second, nil, 0, tui.PlainChrome(), "")
 	if _, cmd := m.Update(struct{}{}); cmd != nil {
 		t.Fatal("an unrelated message must not schedule work")
 	}
