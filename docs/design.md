@@ -58,7 +58,7 @@ Every command that waits on another machine carries a ceiling, because a stalled
 | `uta version` | build version, commit, Go version (`--json`) |
 | `uta host` | which machine this checkout runs on, from the `[host.*]` table (`--json`); `uta host is <machine>` exits 0/1/2 |
 | `uta completion` | shell completion scripts (via Cobra) |
-| `uta loop` | autoloop checks, board, packet, run record and rex verbs ([block spec](loop.md)) |
+| `uta loop` | autoloop checks, board (`--live`), packet, run record and rex verbs ([block spec](loop.md)) |
 | `uta policy` | `check <action> --repo <name>`: allow, ask or deny, by rule |
 | `uta git` | non-destructive git verbs only: `status`, `push` (policy- and secret-gated) |
 | `uta pr` | `open`, `merge` (policy-gated, SHA-pinned, cross-review verdict) |

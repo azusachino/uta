@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/rex"
 	"github.com/azusachino/uta/internal/sys"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -47,7 +49,7 @@ func toLoopStatuses(recs []rex.ProgramStatus) []looppkg.RexStatus {
 }
 
 func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug string) ([]looppkg.Terminal, error) {
-	self := os.Getenv("REX_BLOCK")
+	self := env.Getenv("REX_BLOCK")
 	var recorded map[string]bool
 	if runSlug != "" {
 		wsRoot, err := env.Root()
@@ -115,8 +117,10 @@ func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug
 
 func boardCommand(env *cli.Env) *cobra.Command {
 	var (
-		asJSON  bool
-		runSlug string
+		asJSON   bool
+		runSlug  string
+		live     bool
+		interval time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "board",
@@ -136,12 +140,24 @@ func boardCommand(env *cli.Env) *cobra.Command {
 			if asJSON {
 				return cli.WriteJSON(env.Stdout, list)
 			}
+			if live && tui.Interactive(env) {
+				// The view owns the screen, so stray diagnostics go nowhere rather
+				// than through the middle of a redraw.
+				quiet := *env
+				quiet.Stderr = io.Discard
+				fetch := func(ctx context.Context) ([]looppkg.Terminal, error) {
+					return rexTerminals(ctx, &quiet, client, runSlug)
+				}
+				return tui.Run(env, newBoardModel(fetch, interval))
+			}
 			_, err = fmt.Fprintln(env.Stdout, looppkg.RenderBoard(list))
 			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output board rows as JSON")
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	cmd.Flags().BoolVar(&live, "live", false, "refresh until q, when UTA_INTERACTIVE is set and both streams are terminals; otherwise print once")
+	cmd.Flags().DurationVar(&interval, "interval", defaultBoardInterval, "refresh interval for --live")
 	return cmd
 }
 

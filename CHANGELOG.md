@@ -6,6 +6,7 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Added
 
+- **`uta loop board --live` keeps the board on screen.** With `UTA_INTERACTIVE=1` and both streams on a terminal, the board refreshes every `--interval` (2s) until `q`, with `r` to read now; the frame is `RenderBoard`'s own output, so the live view and the printed table cannot drift apart. A stray diagnostic is discarded in this mode rather than printed through the redraw, and `REX_BLOCK` is now read through `cli.Env` so a test can pin which block the board excludes. Without the opt-in or a terminal — including an agent's rex block once the variable is exported — `--live` prints the board once and exits.
 - **An interactive layer is opted into, and one rule decides it.** `internal/tui` reads `UTA_INTERACTIVE` through `cli.Env`, requires stdin and stdout to be terminals, and owns the single terminal probe the repo progress bar now uses; the probe asks the terminal layer rather than reading a file mode, so `/dev/null` is not mistaken for a prompt surface. Future surfaces follow the rules in [decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md): reached by their own flag, a declined confirmation exits `3` without mutating, quitting never cancels a mutation. Nothing prompts today: the package is the gate the coming surfaces share.
 
 ### Changed
