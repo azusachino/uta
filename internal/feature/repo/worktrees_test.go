@@ -708,3 +708,57 @@ func TestWorktreesFromLaneCheckout(t *testing.T) {
 		}
 	})
 }
+
+// A declined confirmation must leave every worktree and branch in place: the
+// question is asked before anything is removed, and "no" is the safe answer.
+func TestWorktreesPruneDeclinedRemovesNothing(t *testing.T) {
+	f := worktreeFixture(t)
+	env := envFor(f.root, nil)
+	env.Stdin = strings.NewReader("n")
+	env.TerminalFn = func(any) bool { return true }
+	env.EnvVar = func(key string) string {
+		if key == "UTA_INTERACTIVE" {
+			return "1"
+		}
+		return ""
+	}
+
+	code, stdout, stderr := runRepoCmd(env, "worktrees", "--prune", "--apply")
+	if code != cli.ExitStop {
+		t.Fatalf("exit = %d, want %d (stdout %q stderr %q)", code, cli.ExitStop, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "would clear") {
+		t.Fatalf("stdout = %q, want the listing the question was about", stdout)
+	}
+	repo := filepath.Join(f.root, "vendor", "main-repo")
+	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "landed")); err != nil {
+		t.Fatalf("a declined prune removed a worktree: %v", err)
+	}
+	if out := f.git(t, repo, "branch", "--list", "task/landed"); !strings.Contains(out, "task/landed") {
+		t.Fatalf("a declined prune deleted a branch: %q", out)
+	}
+}
+
+// A [y/N] question accepts only y: Enter is the likeliest stray key, so it takes
+// the capital letter and declines like n.
+func TestWorktreesPruneEnterDeclines(t *testing.T) {
+	f := worktreeFixture(t)
+	env := envFor(f.root, nil)
+	env.Stdin = strings.NewReader("\r")
+	env.TerminalFn = func(any) bool { return true }
+	env.EnvVar = func(key string) string {
+		if key == "UTA_INTERACTIVE" {
+			return "1"
+		}
+		return ""
+	}
+
+	code, _, stderr := runRepoCmd(env, "worktrees", "--prune", "--apply")
+	if code != cli.ExitStop {
+		t.Fatalf("exit = %d, want %d (stderr %q)", code, cli.ExitStop, stderr)
+	}
+	repo := filepath.Join(f.root, "vendor", "main-repo")
+	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "landed")); err != nil {
+		t.Fatalf("Enter removed a worktree: %v", err)
+	}
+}

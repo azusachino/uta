@@ -27,6 +27,10 @@ Two smaller rules came out of the same review. uta must keep one terminal check 
 - **A `--interactive` flag on every verb, no environment variable.** Rejected for the first slice: one variable keeps every surface on one rule and lets the owner turn the layer off globally without remembering which verb has which flag.
 - **A second terminal helper next to the existing one.** Rejected for the reason above; two detectors drift.
 
+## What exists today
+
+`internal/tui` holds the gate, the picker (`uta repo … --pick`), the confirmation (`uta repo worktrees --prune --apply`, `uta loop prune --apply`) and the progress bar the repo verbs draw. The confirmation asks on the mutation's own flag (`--apply`), which is itself the explicit act decision 0009 rule 4 requires; no extra switch was added.
+
 ## Consequences
 
 - A surface that prompts while nobody is attached is a defect, and the test that pins it is the fallback test each feature carries, not the presence of a pty.

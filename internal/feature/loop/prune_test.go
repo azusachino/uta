@@ -35,6 +35,9 @@ func pruneFakeRex(tc pruneCase) *sys.FakeRunner {
 					}
 					return sys.Result{Stdout: `{"records":[]}`}, nil
 				case len(cmd.Args) >= 3 && cmd.Args[1] == "close":
+					if tc.failCloseAt != "" && cmd.Args[2] == tc.failCloseAt {
+						return sys.Result{ExitCode: 1, Stderr: "block not found"}, nil
+					}
 					return sys.Result{}, nil
 				}
 			}
@@ -76,7 +79,10 @@ type pruneCase struct {
 	wantOut  []string
 	wantGone []string
 	closed   []string
-	noRex    bool
+	// failCloseAt makes one block's close fail, so the report can be checked
+	// against what was actually closed.
+	failCloseAt string
+	noRex       bool
 }
 
 func TestPruneCommand(t *testing.T) {
@@ -172,6 +178,28 @@ func TestPruneCommand(t *testing.T) {
 			wantOut:  []string{"b1 uta-go-w1 pi:done", "closed 1"},
 			wantGone: []string{"b9 "},
 			closed:   []string{"b1"},
+		},
+		{
+			name:     "a close that fails stops the run and reports only the blocks it closed",
+			rexBlock: "lead",
+			records: []looppkg.BlockRecord{
+				{ID: "b1", Label: "uta-go-w1", Role: "writer"},
+				{ID: "b2", Label: "uta-go-w2", Role: "writer"},
+				{ID: "b3", Label: "uta-go-w3", Role: "writer"},
+			},
+			board: `{"blocks":[` +
+				`{"block_id":"b1","label":"uta-go-w1"},` +
+				`{"block_id":"b2","label":"uta-go-w2"},` +
+				`{"block_id":"b3","label":"uta-go-w3"}]}`,
+			statuses:    map[string]string{"b1": doneStatus, "b2": doneStatus, "b3": doneStatus},
+			args:        []string{"prune", "--run", "uta-go", "--apply"},
+			failCloseAt: "b2",
+			wantCode:    cli.ExitUsage,
+			wantOut:     []string{"b1 uta-go-w1 pi:done", "closed 1"},
+			// b2 and b3 were never closed, so the report must not claim them.
+			wantGone: []string{"b2 uta-go-w2", "b3 uta-go-w3", "closed 3"},
+			// The failed call is attempted, and counted, but nothing after it is tried.
+			closed: []string{"b1", "b2"},
 		},
 		{
 			name:     "a run with no records has nothing to close",

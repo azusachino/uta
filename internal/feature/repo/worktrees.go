@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/azusachino/uta/internal/cli"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/azusachino/uta/internal/workstation"
 	"github.com/spf13/cobra"
 )
@@ -61,6 +62,20 @@ Stale admin entries whose directory is already gone are cleared by git itself.`,
 				return &cli.ExitError{Code: cli.ExitUsage}
 			}
 			if prune {
+				if apply && tui.Interactive(env) {
+					// Say what would go before asking: a confirmation whose only
+					// evidence is the word "prune" is a guess. When nothing is
+					// removable there is nothing to answer.
+					removable, err := scan.preview(env.Stdout)
+					if err != nil {
+						return err
+					}
+					if removable > 0 {
+						if err := tui.RunConfirm(env, fmt.Sprintf("remove these %d worktree(s) and their landed branches?", removable), nil); err != nil {
+							return err
+						}
+					}
+				}
 				return scan.prune(apply, env.Stdout)
 			}
 			return scan.report(every, asJSON, env.Stdout)
@@ -510,9 +525,20 @@ func (s *worktreeScan) verdictFor(item worktree) (verdict, error) {
 // landed, deepest first: a worktree can own worktrees, and removing the parent
 // would delete the child's directory out from under its own removal step.
 func (s *worktreeScan) prune(apply bool, w io.Writer) error {
+	_, err := s.pruneWith(apply, w, true)
+	return err
+}
+
+// preview prints what a prune would change, without the summary line: the count
+// is in the question, and printing it twice reads as two findings.
+func (s *worktreeScan) preview(w io.Writer) (int, error) {
+	return s.pruneWith(false, w, false)
+}
+
+func (s *worktreeScan) pruneWith(apply bool, w io.Writer, summary bool) (int, error) {
 	items, err := s.list()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	// The session's own directory decides the one worktree a prune must keep,
 	// so it is read the same way git reports paths.
@@ -539,7 +565,7 @@ func (s *worktreeScan) prune(apply bool, w io.Writer) error {
 			continue
 		}
 		if res := s.git.run(repo.path, false, "worktree", "prune"); res.ExitCode != 0 {
-			return &cli.ExitError{
+			return 0, &cli.ExitError{
 				Code: cli.ExitFail,
 				Err:  fmt.Errorf("git worktree prune failed:\n%s", strings.TrimSpace(res.Stderr)),
 			}
@@ -558,7 +584,7 @@ func (s *worktreeScan) prune(apply bool, w io.Writer) error {
 		}
 		check, err := s.verdictFor(item)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !check.safe {
 			if !item.prunable {
@@ -584,7 +610,7 @@ func (s *worktreeScan) prune(apply bool, w io.Writer) error {
 	for _, item := range candidates {
 		check, err := s.verdictFor(item)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !check.safe {
 			fmt.Fprintf(w, "refuse %s: %s\n", item.name, check.reason)
@@ -618,8 +644,10 @@ func (s *worktreeScan) prune(apply bool, w io.Writer) error {
 	if apply {
 		verb = "removed"
 	}
-	fmt.Fprintf(w, "%s: %d; refused: %d\n", verb, removed, refused)
-	return nil
+	if summary {
+		fmt.Fprintf(w, "%s: %d; refused: %d\n", verb, removed, refused)
+	}
+	return removed, nil
 }
 
 // report prints the listing, or its JSON form, then the counts line.
