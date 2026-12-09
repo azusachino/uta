@@ -90,17 +90,18 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.refresh()
 	case boardRefreshedMsg:
-		// Rows from any read are newer than what is on screen, but only the chain
-		// that is still current may arm the next tick.
+		// Only the current chain may change the screen or arm the next tick: a
+		// read that started before a manual refresh is older than the rows the
+		// current read is about to bring back.
+		if msg.gen != m.gen {
+			return m, nil
+		}
 		if msg.err != nil {
 			// Keep the last good rows: a board that blanks its own rows on a
 			// failed read reports every lane as gone.
 			m.err = msg.err
 		} else {
 			m.rows, m.unread, m.err = msg.rows, msg.unread, nil
-		}
-		if msg.gen != m.gen {
-			return m, nil
 		}
 		return m, m.tick()
 	}
