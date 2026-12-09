@@ -126,7 +126,7 @@ owners = ["example-owner"]
 | `gateway.host` | string | none | Added to a networked lane's hosts file as the host gateway; empty adds no entry |
 | `gateway.key_env` | string | `UTA_GATEWAY_KEY` | The environment variable holding the gateway key; the container receives it by name, so its value never appears in an argv |
 | `roles.<role>.routes` | list of tables | none | A role's model routes, in preference order |
-| `roles.<role>.routes[].harness` | string | required | The agent CLI: a container lane runs `pi`, and a `host-readonly` review route names `claude` or `agy` |
+| `roles.<role>.routes[].harness` | string | required | The agent CLI: a container lane runs `pi`, and a `host-readonly` review route names `claude` or `agy`, started interactively in a rex block on the runner's host |
 | `roles.<role>.routes[].model` | string | required | A concrete model ID; a routing group (`<x>/group/<y>`) is refused |
 | `roles.<role>.routes[].family` | string | required | One of `deepseek`, `glm`, `qwen`, `anthropic`, `gemini`; cross-review skips the families a run already used |
 | `roles.<role>.routes[].execution` | string | required | `podman`, or `host-readonly` for the `slicer`, `advisor` and `runner-reviewer` roles only |

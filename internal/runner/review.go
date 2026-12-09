@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/azusachino/uta/internal/agent"
+	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/policy"
-	"github.com/azusachino/uta/internal/sys"
+	"github.com/azusachino/uta/internal/rex"
 )
 
 // The harnesses a review route may name. A podman review always runs pi; a
@@ -206,7 +208,7 @@ func (d *Daemon) writeReviewBundle(ctx context.Context, handle RunHandle, paths 
 
 // runReviewer starts the selected route's reviewer and returns what it printed.
 // A podman route reads pi's JSON event stream for tokens and rate limits; a host
-// route runs on the reviewer's own credentials with no write access at all.
+// route runs interactively in a rex block on the reviewer's own credentials with no write access at all.
 func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPaths, route policy.Route) reviewerRun {
 	timeout := time.Duration(d.Config.LaneTimeout)
 	prompt := reviewPrompt(handle.State)
@@ -231,38 +233,106 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 	if route.Execution != policy.ExecHostReadonly {
 		return reviewerRun{Err: fmt.Errorf("reviewer route %s has execution %q, which no reviewer supports", route.Model, route.Execution)}
 	}
-	binary, args, err := hostReviewArgv(route, prompt)
+	return d.runHostReviewer(ctx, d.rexClient(), paths, route, prompt, timeout)
+}
+
+// Timing of a host reviewer block: how long the first screen is watched for a
+// folder-trust dialog, how often the status is polled, and the longest a single
+// rex call may take while the block is being closed. Variables so tests can shorten them.
+var (
+	reviewTrustWindow   = 10 * time.Second
+	reviewTrustInterval = 200 * time.Millisecond
+	reviewPollInterval  = 2 * time.Second
+	reviewCloseTimeout  = 10 * time.Second
+)
+
+// rexClient is the rex on the runner's own host: rex runs per host.
+func (d *Daemon) rexClient() *rex.Client { return rex.New(d.Runner) }
+
+// runHostReviewer runs one host-readonly reviewer as an interactive rex block in the
+// review snapshot and reads its last message off the screen. The turn is over when the
+// block's program status leaves working; at the timeout the runner sends Escape and
+// closes the block. The block is always closed before this returns, after the answer
+// was captured. A host reviewer runs on a subscription, so it records no tokens.
+func (d *Daemon) runHostReviewer(ctx context.Context, client *rex.Client, paths runPaths, route policy.Route, prompt string, timeout time.Duration) reviewerRun {
+	command, err := hostReviewCommand(route)
 	if err != nil {
 		return reviewerRun{Err: err}
 	}
-	// Dir is the snapshot, never the checkout: the reviewer's working directory
-	// holds the diff, the issue and the gate log and nothing else.
-	result, runErr := d.Runner.Run(ctx, sys.Cmd{Name: binary, Args: args, Dir: paths.review, Timeout: timeout})
-	text := result.Stdout
-	if strings.TrimSpace(text) == "" {
-		text = result.Stderr
+	argv, err := looppkg.LaunchArgv(command, prompt)
+	if err != nil {
+		return reviewerRun{Err: err}
 	}
-	return reviewerRun{
-		Text:      text,
-		RateLimit: IsRateLimitError(result.Stdout + result.Stderr),
-		Err:       runErr,
+	// The cwd is the snapshot, never the checkout: it holds the diff, the issue and
+	// the gate log and nothing else.
+	id, err := agent.Start(ctx, client, filepath.Base(filepath.Dir(paths.review))+"-review", paths.review, argv)
+	if err != nil {
+		return reviewerRun{Err: fmt.Errorf("start the reviewer block: %w", err)}
 	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewCloseTimeout)
+		defer cancel()
+		_ = client.CloseBlock(closeCtx, id)
+	}()
+
+	// Only a directory the runner created under its own state dir may be trusted
+	// without the owner; any other dialog stops the step.
+	var trusted []string
+	if d.ownsDir(paths.review) {
+		trusted = []string{paths.review}
+	}
+	if agent.TrustFirstScreen(ctx, client, id, route.Harness, paths.review, agent.TrustOptions{
+		Trusted:  trusted,
+		Window:   reviewTrustWindow,
+		Interval: reviewTrustInterval,
+	}) {
+		return reviewerRun{Err: errors.New(agent.TrustDialogLine(id, route.Harness, paths.review))}
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	waitErr := agent.WaitSettled(waitCtx, client, id, reviewPollInterval)
+	var runErr error
+	if waitErr != nil {
+		if ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded) {
+			keyCtx := context.WithoutCancel(ctx)
+			_, _ = client.SendKeys(keyCtx, id, "escape")
+			runErr = fmt.Errorf("the %s reviewer timed out after %s", route.Harness, timeout)
+		} else {
+			runErr = waitErr
+		}
+	}
+	text, capErr := client.Capture(context.WithoutCancel(ctx), id)
+	if capErr != nil && runErr == nil {
+		runErr = fmt.Errorf("read the reviewer's screen: %w", capErr)
+	}
+	return reviewerRun{Text: text, RateLimit: IsRateLimitError(text), Err: runErr}
 }
 
-// hostReviewArgv is the exact argv of one host-confined read-only reviewer. Both
-// harnesses are asked for plain text, so one parser reads either answer.
-func hostReviewArgv(route policy.Route, prompt string) (string, []string, error) {
+// ownsDir reports whether dir is inside the runner's own state directory, which the
+// runner creates and fills itself.
+func (d *Daemon) ownsDir(dir string) bool {
+	if d.StateDir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(d.StateDir, dir)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// hostReviewCommand is the launch command of one host-confined read-only reviewer. The
+// harness runs interactively, with no -p or --print: loop.LaunchArgv adds the prompt.
+func hostReviewCommand(route policy.Route) (string, error) {
 	switch route.Harness {
 	case harnessClaude:
-		return harnessClaude, []string{
-			"-p", "--model", route.Model,
+		return strings.Join([]string{
+			harnessClaude, "--model", route.Model,
 			"--tools", claudeReviewTools, "--strict-mcp-config",
-			"--output-format", "text", prompt,
-		}, nil
+			"--permission-mode", "auto",
+		}, " "), nil
 	case harnessAgy:
-		return harnessAgy, []string{"-p", "--model", route.Model, prompt}, nil
+		return strings.Join([]string{harnessAgy, "--model", route.Model, "--mode", "plan"}, " "), nil
 	default:
-		return "", nil, fmt.Errorf("host-readonly reviewer harness %q is not supported (want %q or %q)",
+		return "", fmt.Errorf("host-readonly reviewer harness %q is not supported (want %q or %q)",
 			route.Harness, harnessClaude, harnessAgy)
 	}
 }
@@ -286,7 +356,7 @@ func reviewPrompt(state RunState) string {
 	b.WriteString("## How to answer\n\n")
 	b.WriteString("Reply with exactly one JSON object and nothing else, of the shape\n\n")
 	b.WriteString("```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\"}\n```\n\n")
-	b.WriteString("Answer `pass` only when you would merge this diff yourself. ")
+	b.WriteString("The JSON object must be the final message on screen: say nothing after it. Answer `pass` only when you would merge this diff yourself. ")
 	b.WriteString("A fail sends the work back to the writer, so say what must change in the summary.\n")
 	return b.String()
 }

@@ -4,8 +4,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/azusachino/uta/internal/policy"
 )
 
 func TestParseReviewVerdict(t *testing.T) {
@@ -100,54 +98,6 @@ func TestReviewPromptNeverShowsAnApproval(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt is missing %q:\n%s", want, prompt)
 		}
-	}
-}
-
-func TestHostReviewArgv(t *testing.T) {
-	cases := []struct {
-		name      string
-		route     policy.Route
-		wantBin   string
-		wantArgs  []string
-		wantError bool
-	}{
-		{
-			name:     "claude keeps only the reading tools",
-			route:    policy.Route{Harness: "claude", Model: "claude-sonnet-4-5", Execution: policy.ExecHostReadonly},
-			wantBin:  "claude",
-			wantArgs: []string{"-p", "--model", "claude-sonnet-4-5", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--output-format", "text", "judge"},
-		},
-		{
-			name:     "agy asks for a JSON verdict",
-			route:    policy.Route{Harness: "agy", Model: "gemini-3-pro", Execution: policy.ExecHostReadonly},
-			wantBin:  "agy",
-			wantArgs: []string{"-p", "--model", "gemini-3-pro", "judge"},
-		},
-		{
-			name:      "an unknown harness has no argv",
-			route:     policy.Route{Harness: "codex", Model: "gpt-5", Execution: policy.ExecHostReadonly},
-			wantError: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			binary, args, err := hostReviewArgv(tc.route, "judge")
-			if tc.wantError {
-				if err == nil {
-					t.Fatalf("argv = %s %v, want an error", binary, args)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("err = %v", err)
-			}
-			if binary != tc.wantBin {
-				t.Fatalf("binary = %q, want %q", binary, tc.wantBin)
-			}
-			if strings.Join(args, " ") != strings.Join(tc.wantArgs, " ") {
-				t.Fatalf("args = %v, want %v", args, tc.wantArgs)
-			}
-		})
 	}
 }
 

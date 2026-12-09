@@ -893,7 +893,11 @@ func TestHostReadonlyReviewApproves(t *testing.T) {
 		Harness: "claude", Model: "claude-sonnet-4-5", Family: "anthropic",
 		Execution: policy.ExecHostReadonly,
 	})
-	h.script.contains("claude -p --model claude-sonnet-4-5", `{"verdict":"pass","summary":"checked the diff against the issue"}`)
+	h.script.contains("rex run", `{"block_ids":["blk1"]}`)
+	h.script.contains("program_status", `{"records":[{"id":"a","state":"done"}]}`)
+	h.script.contains("rex capture", `{"verdict":"pass","summary":"checked the diff against the issue"}`)
+	h.script.contains("rex block close", "")
+	fastReviewTiming(t)
 	h.reviewMachinery()
 	h.crossReviewGate(t)
 
@@ -915,32 +919,36 @@ func TestHostReadonlyReviewApproves(t *testing.T) {
 		t.Fatalf("verdict file = %+v, want anthropic at %s", doc, testSHA)
 	}
 
-	// The host reviewer is confined to the snapshot: an allowlist of the reading
-	// tools, no shell, no write, and no MCP server.
+	// The host reviewer is an interactive rex block confined to the snapshot: an
+	// allowlist of the reading tools, no shell, no write, no MCP server, and no -p.
 	bundle := filepath.Join(h.runDir, reviewSubdir)
-	var call *sys.Cmd
-	for _, cmd := range h.script.r.Calls() {
-		if cmd.Name == "claude" {
-			copy := cmd
-			call = &copy
+	var call string
+	for _, c := range h.script.calls {
+		if strings.HasPrefix(c, "rex run") {
+			call = c
+		}
+		if strings.HasPrefix(c, "claude ") {
+			t.Fatalf("calls = %v, want no direct claude process", h.script.calls)
 		}
 	}
-	if call == nil {
-		t.Fatalf("calls = %v, want one claude reviewer", h.script.calls)
+	if call == "" {
+		t.Fatalf("calls = %v, want one rex run for the reviewer", h.script.calls)
 	}
-	if call.Dir != bundle {
-		t.Fatalf("reviewer dir = %q, want the review bundle %q", call.Dir, bundle)
+	if !strings.Contains(call, "-c "+bundle+" ") {
+		t.Fatalf("rex run = %q, want the review bundle %q as cwd", call, bundle)
 	}
-	if !slices.Contains(call.Args, "--tools") || !slices.Contains(call.Args, "Read,Grep,Glob") {
-		t.Fatalf("reviewer args = %v, want the reading-tool allowlist", call.Args)
-	}
-	if !slices.Contains(call.Args, "--strict-mcp-config") {
-		t.Fatalf("reviewer args = %v, want no MCP server", call.Args)
-	}
-	for _, denied := range []string{"--disallowedTools", "Bash,Edit,Write,NotebookEdit", "--allowedTools"} {
-		if slices.Contains(call.Args, denied) {
-			t.Fatalf("reviewer args = %v, want no %q", call.Args, denied)
+	for _, want := range []string{"--tools Read,Grep,Glob", "--strict-mcp-config", "--permission-mode auto"} {
+		if !strings.Contains(call, want) {
+			t.Fatalf("rex run = %q, want %q", call, want)
 		}
+	}
+	for _, denied := range []string{" -p ", "--print", "--disallowedTools", "--allowedTools"} {
+		if strings.Contains(call, denied) {
+			t.Fatalf("rex run = %q, want no %q", call, denied)
+		}
+	}
+	if h.script.count("rex block close") != 1 {
+		t.Fatalf("calls = %v, want the reviewer block closed once", h.script.calls)
 	}
 }
 
