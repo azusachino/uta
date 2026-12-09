@@ -35,6 +35,19 @@ To build from a checkout, `make build` writes `bin/uta`, and `make install` inst
 
 Every command has `--help`.
 
+## Interactive surfaces
+
+uta is a scriptable tool first: no command prompts, redraws or colours unless a person asks for it. Four surfaces exist, each reached by its own flag, and each runs only when `UTA_INTERACTIVE=1` is set **and** stdin and stdout are terminals:
+
+| Flag | What it does |
+| --- | --- |
+| `uta loop board --live` | Redraws the lane board every `--interval` until `q` |
+| `uta repo context\|forall\|sync --pick` | Chooses an entry or group from a filterable list |
+| `uta repo worktrees --prune --apply`, `uta loop prune --apply` | Lists what would go, then asks `y/N`; only `y` accepts and a decline exits `3` with nothing changed |
+| `uta loop read <block> --page` | Scrolls a capture, with `/` to search and `q` to quit |
+
+Without the opt-in, or with either stream redirected, every one of them falls back to the plain output earlier versions printed, so a script or an agent's terminal block is never left waiting on a prompt. `NO_COLOR` turns styling off. The rules, and why a terminal alone is not enough, are in [decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md).
+
 ## The workspace
 
 A workspace is a directory with a `platform.toml` at its root.

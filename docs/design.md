@@ -18,7 +18,8 @@ internal/sys/               Runner interface over os/exec (context, timeouts) an
 internal/workstation/       root discovery (UTA_ROOT, else walk up to platform.toml), catalog (platform.toml)
 internal/gitx/              thin git client over sys.Runner
 internal/table/             column-aligned table rendering (text/tabwriter), shared by loop and repo
-internal/tui/               the interaction opt-in (UTA_INTERACTIVE), terminal detection and NO_COLOR
+internal/tui/               the interaction opt-in (UTA_INTERACTIVE), terminal detection, NO_COLOR,
+                            and the surfaces themselves: chrome, picker, confirm, pager, progress
 internal/rex/               thin rex client over sys.Runner (planned)
 internal/feature/<group>/   one package per command group: func Command(env *cli.Env) *cobra.Command
 ```
@@ -27,7 +28,7 @@ internal/feature/<group>/   one package per command group: func Command(env *cli
 
 - **Feature registry seam:** each command group lives in `internal/feature/<group>/` and is added as one entry in `internal/app/registry.go`. Features import `cli`, `sys`, `workstation`, and shared client packages. A feature never imports `app` or another feature; shared logic moves down into an `internal/` library package.
 - **Side effects through `cli.Env`:** commands read stdin, write stdout/stderr, execute processes via `env.Runner`, and read time via `env.Clock()`. Only workstation features call `Env.Root()`; a general feature must work without a workstation. Tests inject `sys.FakeRunner`, buffers, and fixed clocks with no global state.
-- **Interaction through `internal/tui`:** a surface that prompts is reached by its own flag and only runs when `UTA_INTERACTIVE` is set and stdin and stdout are terminals; `tui.IsTerminal` is the one terminal probe, `cli.Env.TerminalFn` is its test seam, and the rules those surfaces follow — decline exits `3` with no mutation, quitting cancels nothing — are [decision 0009](decisions/0009-interactive-surfaces-are-opted-into.md).
+- **Interaction through `internal/tui`:** a surface that prompts is reached by its own flag and only runs when `UTA_INTERACTIVE` is set and stdin and stdout are terminals; `tui.IsTerminal` is the one terminal probe, `cli.Env.TerminalFn` is its test seam, and the surfaces built on it (board, picker, confirmation, pager, progress) and the rules they follow — decline exits `3` with no mutation, quitting cancels nothing — are [decision 0009](decisions/0009-interactive-surfaces-are-opted-into.md).
 - **Exit codes:**
   - `0`: ok
   - `1`: check or command failure
