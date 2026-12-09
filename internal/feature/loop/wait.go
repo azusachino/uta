@@ -64,10 +64,26 @@ func waitCommand(env *cli.Env) *cobra.Command {
 		runSlug string
 	)
 	cmd := &cobra.Command{
-		Use:   "wait",
+		Use:   "wait [<block-id>]",
 		Short: "Wait for the next watched block to stop working or a check-in timeout",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
+		Long: `Wait for the next watched block to stop working or a check-in timeout.
+
+With a block ID, wait instead for that block's command to exit, as bg --wait does:
+print the last lines of its screen, close the block when the command exited 0,
+keep a failing block open, and exit with the command's own code. A block wait
+takes neither --run nor --timeout.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if runSlug != "" || c.Flags().Changed("timeout") {
+					fmt.Fprintln(env.Stderr, "wait <block-id> takes neither --run nor --timeout: uta loop wait <block-id>")
+					return &cli.ExitError{Code: cli.ExitUsage}
+				}
+				if _, err := needRex(env); err != nil {
+					return err
+				}
+				return waitAndSettle(c.Context(), env, newRexClient(env), args[0])
+			}
 			if !positiveIntRe.MatchString(timeout) {
 				fmt.Fprintf(env.Stderr, "wait:bad-timeout: --timeout must be a positive integer of seconds (got %q)\n", timeout)
 				return &cli.ExitError{Code: cli.ExitUsage}

@@ -15,15 +15,19 @@ const rexTerminalCreator = "com.superlogical.terminal"
 func pruneCommand(env *cli.Env) *cobra.Command {
 	var (
 		runSlug string
+		session bool
 		apply   bool
 	)
 	cmd := &cobra.Command{
-		Use:   "prune --run <task> [--apply]",
-		Short: "Close this run's finished blocks; a dry run unless --apply",
+		Use:   "prune --run <task> | --session [--apply]",
+		Short: "Close this run's or this session's finished blocks; a dry run unless --apply",
 		Long: `Close the blocks this run started that are no longer working.
 
 prune reads .tmp/<task>/blocks and the rex board, and closes only blocks recorded
 for this run whose program exited or whose status is done, idle or finished.
+
+--session does the same for the bg blocks this session started without --run,
+which bg records under the session of the lead's block (REX_BLOCK).
 
 It never closes the lead's own block (REX_BLOCK), a block recorded with role lead,
 a block in a working state, or a window this run did not open.
@@ -31,13 +35,16 @@ a block in a working state, or a window this run did not open.
 Without --apply it prints what it would close and closes nothing.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if runSlug == "" {
-				fmt.Fprintln(env.Stderr, "prune needs a run: uta loop prune --run <task> [--apply]")
+			if (runSlug == "") == !session {
+				fmt.Fprintln(env.Stderr, "prune needs a run or the session: uta loop prune --run <task> | --session [--apply]")
 				return &cli.ExitError{Code: cli.ExitUsage}
 			}
 			self, err := needRex(env)
 			if err != nil {
 				return err
+			}
+			if session {
+				runSlug = sessionRun(self)
 			}
 			wsRoot, err := env.Root()
 			if err != nil {
@@ -103,6 +110,7 @@ Without --apply it prints what it would close and closes nothing.`,
 		},
 	}
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
+	cmd.Flags().BoolVar(&session, "session", false, "the bg blocks this session started without --run")
 	cmd.Flags().BoolVar(&apply, "apply", false, "close the blocks instead of only listing them")
 	return cmd
 }

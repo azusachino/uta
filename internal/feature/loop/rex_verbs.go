@@ -377,21 +377,27 @@ func bgCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return mustRex(env, err)
 			}
+			// A block without --run is recorded under its session, so prune --session can close
+			// what one session left open.
+			recordRun := runSlug
+			if recordRun == "" {
+				recordRun = sessionRun(self)
+			}
+			wsRoot, err := env.Root()
+			if err != nil {
+				return err
+			}
+			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+			if err := looppkg.RecordBlock(wsRoot, recordRun, looppkg.BlockRecord{
+				ID:    id,
+				Label: terminal,
+				Role:  "bg",
+				Model: "-",
+				At:    at,
+			}); err != nil {
+				return &cli.ExitError{Code: cli.ExitFail, Err: err}
+			}
 			if runSlug != "" {
-				wsRoot, err := env.Root()
-				if err != nil {
-					return err
-				}
-				at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
-				if err := looppkg.RecordBlock(wsRoot, runSlug, looppkg.BlockRecord{
-					ID:    id,
-					Label: terminal,
-					Role:  "bg",
-					Model: "-",
-					At:    at,
-				}); err != nil {
-					return &cli.ExitError{Code: cli.ExitFail, Err: err}
-				}
 				nameTabs(ctx, client, self, runSlug, id, looppkg.TabLabel(runSlug, terminal, "bg", args[0]))
 			}
 			if _, err := fmt.Fprintf(env.Stdout, "%s started as %s: %s\n", id, terminal, strings.Join(args, " ")); err != nil {
@@ -407,6 +413,12 @@ func bgCommand(env *cli.Env) *cobra.Command {
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the command, print its last lines, close the block when it exits 0, and exit with its code")
 	return cmd
+}
+
+// sessionRun names the ledger that records a session's bg blocks started without --run: the
+// lead's own block ID, made safe for a directory name.
+func sessionRun(self string) string {
+	return "session-" + strings.Trim(nonAlnumRe.ReplaceAllString(self, "-"), "-")
 }
 
 // bgTailLines is how much of a finished block's screen bg --wait prints.
