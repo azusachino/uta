@@ -135,6 +135,18 @@ func TestPickerEnterAppliesTheWholeQuery(t *testing.T) {
 	}
 }
 
+// A name that starts with one of the list's own bindings must type in full:
+// kazumi is a catalog entry, and j/k must not eat it.
+func TestPickerTypingKeepsNamesThatLookLikeListKeys(t *testing.T) {
+	m := pickerFixture()
+	for _, r := range "kazumi" {
+		m, _ = press(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if got := m.list.FilterInput.Value(); got != "kazumi" {
+		t.Fatalf("filter text = %q, want the whole name", got)
+	}
+}
+
 // The view must name its rows: a list whose items are not list.DefaultItem draws
 // blank rows, which is what this test would catch if those methods went away.
 func TestPickerViewNamesItsRows(t *testing.T) {

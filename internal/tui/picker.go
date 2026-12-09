@@ -143,8 +143,11 @@ func startsFilter(msg tea.KeyPressMsg) bool {
 	if msg.Text == "" || msg.Mod&^(tea.ModShift) != 0 {
 		return false
 	}
+	// Only the two keys the list's own help bar advertises keep their list
+	// meaning. Everything else, including the list's j/k and g/G bindings, types
+	// a filter: an entry named kazumi must not lose its first letter.
 	switch msg.String() {
-	case "/", "?", "esc", "q", "enter", " ", "up", "down", "k", "j", "g", "G", "home", "end":
+	case "/", "?":
 		return false
 	}
 	return true
