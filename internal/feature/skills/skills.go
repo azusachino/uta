@@ -440,7 +440,7 @@ func writeResolved(records []resolvedRecord, path string) error {
 		return err
 	}
 	lines := []string{
-		"# Written by `make skills`: the commit each source last resolved to.",
+		"# Written by `uta skills`: the commit each source last resolved to.",
 		"# An audit record only. platform.toml declares what is installed.",
 	}
 	for _, r := range records {

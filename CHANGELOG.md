@@ -2,6 +2,12 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## Unreleased
+
+### Fixed
+
+- **The resolved skills file names the command that writes it.** Its header pointed at a target that no longer exists, so a re-run of `uta skills` on an up-to-date workspace always showed a diff in `.agents/skills.resolved.toml` ([#17](https://github.com/azusachino/uta/issues/17)).
+
 ## 0.4.2 — 2026-12-09
 
 ### Added
