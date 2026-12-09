@@ -13,15 +13,17 @@ Two smaller rules came out of the same review. uta must keep one terminal check 
 
 ## Decision
 
-1. **Interaction is opted into.** `internal/tui` is the one place that decides: `UTA_INTERACTIVE=1` (read through `cli.Env.Getenv`, so a test can set it) **and** stdout being a terminal. Both are required; either alone falls through to today's behaviour. `NO_COLOR` turns styling off independently.
-2. **`internal/tui` owns terminal detection.** `tui.IsTerminal` replaces `internal/feature/repo`'s private helper; a new verb calls it rather than writing its own character-device test.
-3. **A prompt needs its own flag.** An interactive surface is reached by an explicit flag (`--interactive`, `--live`, `--pick` as the verb reads best), never by omitting a positional argument that already has a meaning.
-4. **Declining is a stop, not an error.** A confirmation the operator declines exits `3` (domain stop) and performs no mutation, matching the code the loop verbs already use for "nothing further to do".
-5. **Quitting never cancels a mutation.** Closing a view does not kill work already started; the verb finishes or is interrupted exactly as it is today.
+1. **Interaction is opted into.** `internal/tui` is the one place that decides: `UTA_INTERACTIVE=1` (read through `cli.Env.Getenv`, so a test can set it), and **both** stdin and stdout being terminals. All three are required; any alone falls through to today's behaviour. `NO_COLOR` turns styling off independently.
+2. **A terminal is probed, not inferred from a file mode.** A character device is not a terminal: `/dev/null` passes a mode-bit check, and a prompt drawn there waits for input nobody can send. `tui.IsTerminal` asks the terminal layer (`golang.org/x/term`) on the descriptor, and `cli.Env.TerminalFn` lets a test answer without borrowing a pty.
+3. **`internal/tui` owns terminal detection.** `tui.IsTerminal` replaces `internal/feature/repo`'s private helper; a new verb calls it rather than writing its own character-device test.
+4. **A prompt needs its own flag.** An interactive surface is reached by an explicit flag (`--interactive`, `--live`, `--pick` as the verb reads best), never by omitting a positional argument that already has a meaning.
+5. **Declining is a stop, not an error.** A confirmation the operator declines exits `3` (domain stop) and performs no mutation, matching the code the loop verbs already use for "nothing further to do".
+6. **Quitting never cancels a mutation.** Closing a view does not kill work already started; the verb finishes or is interrupted exactly as it is today.
 
 ## Alternatives considered
 
 - **TTY detection alone.** Rejected: a rex block is a pty, so it cannot distinguish a person from an agent-driven block.
+- **A mode-bit character-device check.** Rejected: `/dev/null` is one. It survives in the repo progress bar only because that path never prompts, and it is gone from there too now that one probe serves both.
 - **A `--interactive` flag on every verb, no environment variable.** Rejected for the first slice: one variable keeps every surface on one rule and lets the owner turn the layer off globally without remembering which verb has which flag.
 - **A second terminal helper next to the existing one.** Rejected for the reason above; two detectors drift.
 

@@ -8,9 +8,10 @@
 package tui
 
 import (
-	"io"
 	"os"
 	"strings"
+
+	"golang.org/x/term"
 
 	"github.com/azusachino/uta/internal/cli"
 )
@@ -21,15 +22,16 @@ const InteractiveEnv = "UTA_INTERACTIVE"
 // NoColorEnv is the conventional variable that turns styling off.
 const NoColorEnv = "NO_COLOR"
 
-// IsTerminal reports whether w is a terminal, judged by the character-device bit
-// of its file mode. A buffer, a pipe or a regular file is not one.
-func IsTerminal(w io.Writer) bool {
-	file, ok := w.(*os.File)
+// IsTerminal reports whether stream is a terminal, judged by a terminal-capability
+// probe on its file descriptor. A character device is not enough: /dev/null is
+// one, and drawing a prompt there waits for input nobody can send. It accepts an
+// io.Reader or an io.Writer so stdin and stdout go through one check.
+func IsTerminal(stream any) bool {
+	file, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(file.Fd()))
 }
 
 // OptedIn reports whether the operator asked for interactive behaviour.
@@ -38,13 +40,18 @@ func OptedIn(env *cli.Env) bool {
 }
 
 // Interactive reports whether an interactive surface may take over: the operator
-// opted in and stdout is a terminal. Both are required, so a redirected run and an
-// agent-driven block behave as they always have.
+// opted in and both ends are terminals. stdout decides where a prompt is drawn,
+// stdin decides whether anyone can answer it, so a redirected either way falls
+// back to the plain behaviour.
 func Interactive(env *cli.Env) bool {
 	if env == nil {
 		return false
 	}
-	return OptedIn(env) && IsTerminal(env.Stdout)
+	terminal := IsTerminal
+	if env.TerminalFn != nil {
+		terminal = env.TerminalFn
+	}
+	return OptedIn(env) && terminal(env.Stdin) && terminal(env.Stdout)
 }
 
 // NoColor reports whether styling must be skipped.

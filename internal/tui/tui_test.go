@@ -2,13 +2,14 @@ package tui
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"testing"
 
 	"github.com/azusachino/uta/internal/cli"
 )
 
-func TestIsTerminalRejectsBuffersAndAcceptsDevices(t *testing.T) {
+func TestIsTerminalRejectsBuffersFilesAndDevNull(t *testing.T) {
 	if IsTerminal(&bytes.Buffer{}) {
 		t.Fatal("a buffer is not a terminal")
 	}
@@ -20,29 +21,68 @@ func TestIsTerminalRejectsBuffersAndAcceptsDevices(t *testing.T) {
 	if IsTerminal(file) {
 		t.Fatal("a regular file is not a terminal")
 	}
+	// /dev/null is a character device, which a mode-bit check accepts. Drawing a
+	// prompt there waits for input nobody can send.
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer devNull.Close()
+	if IsTerminal(devNull) {
+		t.Fatalf("%s must not count as a terminal", os.DevNull)
+	}
 }
 
-// The opt-in is what separates a person at a prompt from an agent's pty, so a
-// terminal alone must never be enough and the variable alone must never be enough.
-func TestInteractiveNeedsBothTheOptInAndATerminal(t *testing.T) {
-	env := func(vars map[string]string) *cli.Env {
+// fakeTTY is a stream the injected probe calls a terminal; a buffer is not one.
+type fakeTTY struct{}
+
+func (fakeTTY) Read([]byte) (int, error)    { return 0, io.EOF }
+func (fakeTTY) Write(p []byte) (int, error) { return len(p), nil }
+
+// The opt-in is what separates a person at a prompt from an agent's pty, so each
+// half of the gate must be able to fail on its own.
+func TestInteractiveNeedsTheOptInAndBothStreams(t *testing.T) {
+	newEnv := func(opted string, stdinTTY, stdoutTTY bool) *cli.Env {
+		var stdin io.Reader = &bytes.Buffer{}
+		if stdinTTY {
+			stdin = fakeTTY{}
+		}
+		var stdout io.Writer = &bytes.Buffer{}
+		if stdoutTTY {
+			stdout = fakeTTY{}
+		}
 		return &cli.Env{
-			Stdout: &bytes.Buffer{},
-			EnvVar: func(key string) string { return vars[key] },
+			Stdin:  stdin,
+			Stdout: stdout,
+			EnvVar: func(key string) string {
+				if key == InteractiveEnv {
+					return opted
+				}
+				return ""
+			},
+			TerminalFn: func(stream any) bool {
+				_, ok := stream.(fakeTTY)
+				return ok
+			},
 		}
 	}
 
 	cases := []struct {
-		name string
-		env  *cli.Env
-		want bool
+		name      string
+		opted     string
+		stdinTTY  bool
+		stdoutTTY bool
+		want      bool
 	}{
-		{"no opt-in, no terminal", env(nil), false},
-		{"opt-in, no terminal", env(map[string]string{InteractiveEnv: "1"}), false},
-		{"opt-in off value", env(map[string]string{InteractiveEnv: "0"}), false},
+		{"opted in, both terminals", "1", true, true, true},
+		{"terminals, no opt-in", "", true, true, false},
+		{"opt-in off value, both terminals", "0", true, true, false},
+		{"opted in, stdin redirected", "1", false, true, false},
+		{"opted in, stdout redirected", "1", true, false, false},
+		{"opted in, neither terminal", "1", false, false, false},
 	}
 	for _, tc := range cases {
-		if got := Interactive(tc.env); got != tc.want {
+		if got := Interactive(newEnv(tc.opted, tc.stdinTTY, tc.stdoutTTY)); got != tc.want {
 			t.Fatalf("%s: Interactive = %v, want %v", tc.name, got, tc.want)
 		}
 	}

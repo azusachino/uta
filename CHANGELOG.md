@@ -6,7 +6,7 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Added
 
-- **An interactive layer is opted into, and one rule decides it.** `internal/tui` reads `UTA_INTERACTIVE` through `cli.Env`, requires stdout to be a terminal, and owns the single terminal check the repo progress bar now uses; `NO_COLOR` turns styling off. A missing argument is never a request for a prompt, and a declined confirmation exits `3` without mutating ([decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md)). Nothing prompts today: the package is the gate the coming surfaces share.
+- **An interactive layer is opted into, and one rule decides it.** `internal/tui` reads `UTA_INTERACTIVE` through `cli.Env`, requires stdin and stdout to be terminals, and owns the single terminal probe the repo progress bar now uses; the probe asks the terminal layer rather than reading a file mode, so `/dev/null` is not mistaken for a prompt surface. Future surfaces follow the rules in [decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md): reached by their own flag, a declined confirmation exits `3` without mutating, quitting never cancels a mutation. Nothing prompts today: the package is the gate the coming surfaces share.
 
 ### Fixed
 
