@@ -14,6 +14,8 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Changed
 
+- **Interactive surfaces share one look.** `internal/tui.Chrome` styles a title, a lane's state word and a key-bar footer from one palette, so the live board, the picker, a confirmation and the pager read as one tool. It stays byte-identical plain text under `NO_COLOR` or on a redirected stream, and long lines are cut to the terminal width in screen columns, so a narrow pane truncates instead of wrapping a table.
+
 - **Progress is one renderer, not a copy per verb.** `uta repo sync` and `uta repo refs` now draw their bar through `internal/tui` (`Progress.Step`/`Done`) instead of a private pair of helpers, so the next surface that shows work has one place to grow; the bar is unchanged on a terminal, writes nothing to a redirected stream, and `0`-entry or over-counted runs clamp instead of dividing by zero.
 - **The repo progress bar uses the shared terminal probe.** `uta repo sync` and `uta repo refs` no longer carry a private file-mode check, so a character device such as `/dev/null` no longer receives carriage-return frames; output on a real terminal is unchanged.
 

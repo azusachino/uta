@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/azusachino/uta/internal/cli"
 )
@@ -15,13 +16,18 @@ type Chrome struct {
 	plain bool
 }
 
-// NewChrome returns the styling for env.
+// NewChrome returns the styling for env. Styling needs a terminal to land on and
+// a person who did not ask for plain text, so a redirected stream and NO_COLOR
+// both mean the same thing here.
 func NewChrome(env *cli.Env) Chrome {
-	plain := false
-	if env != nil {
-		plain = NoColor(env)
+	if env == nil {
+		return PlainChrome()
 	}
-	return Chrome{plain: plain}
+	terminal := IsTerminal
+	if env.TerminalFn != nil {
+		terminal = env.TerminalFn
+	}
+	return Chrome{plain: NoColor(env) || !terminal(env.Stdout)}
 }
 
 // PlainChrome is the unstyled look, for a caller with no environment and for
@@ -82,18 +88,12 @@ func (c Chrome) Footer(keys ...string) string {
 }
 
 // Fit cuts a line to width so a narrow terminal does not wrap a table into
-// confetti. It counts runes, not bytes, and leaves the line alone when the width
-// is unknown.
+// confetti. Width counts screen columns, not runes: a CJK label is two columns
+// per character, and counting runes would leave the line too wide to fit. A
+// width of zero leaves the line alone.
 func Fit(line string, width int) string {
 	if width <= 0 {
 		return line
 	}
-	runes := []rune(line)
-	if len(runes) <= width {
-		return line
-	}
-	if width <= 1 {
-		return string(runes[:width])
-	}
-	return string(runes[:width-1]) + "…"
+	return ansi.Truncate(line, width, "…")
 }
