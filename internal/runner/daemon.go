@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/azusachino/uta/internal/gitx"
 	"github.com/azusachino/uta/internal/policy"
@@ -806,6 +807,9 @@ func (d *Daemon) lane(ctx context.Context, handle RunHandle, action Action, now 
 		return d.describe(handle, action, action), err
 	}
 	if laneErr != nil {
+		if result.TimedOut {
+			return d.stop(ctx, handle, action, fmt.Sprintf("the %s lane timed out after %s", action.Role, time.Duration(d.Config.LaneTimeout)), now)
+		}
 		return d.stop(ctx, handle, action, fmt.Sprintf("the %s lane failed: %v", action.Role, laneFailure(parsed, laneErr)), now)
 	}
 	if exportErr != nil {
@@ -1500,16 +1504,21 @@ func branchSafe(id string) string {
 func routePtr(route Route) *Route { return &route }
 
 // readTail returns at most n trailing bytes of a file, or "" when it is absent.
+// A cut that lands inside a UTF-8 rune moves forward to the next rune start, and
+// a truncated tail says how many bytes it dropped.
 func readTail(path string, n int) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	text := string(data)
-	if len(text) > n {
-		text = text[len(text)-n:]
+	if len(data) <= n {
+		return string(data)
 	}
-	return text
+	cut := len(data) - n
+	for cut < len(data) && !utf8.RuneStart(data[cut]) {
+		cut++
+	}
+	return fmt.Sprintf("[%d earlier bytes omitted]\n", cut) + string(data[cut:])
 }
 
 // firstLine is the first non-empty line of a gate log, for a report.

@@ -62,6 +62,7 @@ type reviewerRun struct {
 	Text      string
 	Tokens    int64
 	RateLimit bool
+	TimedOut  bool
 	Err       error
 }
 
@@ -112,6 +113,9 @@ func (d *Daemon) review(ctx context.Context, handle RunHandle, action Action, no
 	if !parsed && run.Err != nil && strings.TrimSpace(run.Text) == "" {
 		// The reviewer never answered at all, so there is no verdict to record
 		// and nothing a fixer could act on.
+		if run.TimedOut {
+			return d.stop(ctx, handle, action, fmt.Sprintf("the reviewer timed out after %s", time.Duration(d.Config.LaneTimeout)), now)
+		}
 		return d.stop(ctx, handle, action, "the reviewer did not run: "+run.Err.Error(), now)
 	}
 	summary := strings.TrimSpace(answer.Summary)
@@ -225,6 +229,7 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 			Text:      parsed.FinalText,
 			Tokens:    parsed.TotalTokens,
 			RateLimit: parsed.IsRateLimited,
+			TimedOut:  result.TimedOut,
 			Err:       err,
 		}
 	}
@@ -245,6 +250,7 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 	return reviewerRun{
 		Text:      text,
 		RateLimit: IsRateLimitError(result.Stdout + result.Stderr),
+		TimedOut:  result.TimedOut,
 		Err:       runErr,
 	}
 }
