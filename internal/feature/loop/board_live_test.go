@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -9,59 +10,105 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
 )
 
-// The live board must (a) never invent rows before its first read, (b) show an
-// error instead of dying on a failed read, and (c) keep refreshing so a stalled
-// lane becomes visible without a key.
-func TestBoardModelRefreshesAndReportsErrors(t *testing.T) {
-	reads := 0
-	fetch := func(context.Context) ([]looppkg.Terminal, error) {
-		reads++
-		if reads == 1 {
-			return nil, errors.New("rex is down")
-		}
-		name, status := "run-w1", looppkg.TerminalStatus{State: "working"}
-		return []looppkg.Terminal{{Address: "block:w1", Name: &name, State: "live", Status: &status}}, nil
-	}
-	m := newBoardModel(fetch, time.Second)
+func rows(name string) []looppkg.Terminal {
+	n := name
+	status := looppkg.TerminalStatus{State: "working"}
+	return []looppkg.Terminal{{Address: "block:" + name, Name: &n, State: "live", Status: &status}}
+}
 
-	next, cmd := m.Update(boardTickMsg{})
+func readMsg(t *testing.T, cmd tea.Cmd) boardRefreshedMsg {
+	t.Helper()
 	if cmd == nil {
-		t.Fatal("a tick must schedule a read")
+		t.Fatal("want a read, got no command")
 	}
 	msg, ok := cmd().(boardRefreshedMsg)
 	if !ok {
-		t.Fatalf("tick read returned %T, want boardRefreshedMsg", cmd())
+		t.Fatalf("command returned %T, want boardRefreshedMsg", cmd())
 	}
-	if msg.err == nil {
-		t.Fatal("a failed read must carry its error")
+	return msg
+}
+
+// A failed read must keep the rows it already had: a board that blanks itself
+// when rex goes away reports every lane as gone.
+func TestBoardModelKeepsRowsOnFailedRead(t *testing.T) {
+	fetch := func(context.Context) ([]looppkg.Terminal, int, error) {
+		return nil, 0, errors.New("rex is unreachable")
 	}
-	next, cmd = next.Update(msg)
+	m := newBoardModel(fetch, time.Second, rows("run-w1"), 0)
+
+	_, cmd := m.Update(boardTickMsg{gen: m.gen})
+	next, cmd := m.Update(readMsg(t, cmd))
 	board := next.(boardModel)
-	if !strings.Contains(board.View().Content, "rex is down") {
-		t.Fatalf("view does not show the error:\n%s", board.View().Content)
+
+	if len(board.rows) != 1 {
+		t.Fatalf("rows = %d, want the previous 1", len(board.rows))
+	}
+	view := board.View().Content
+	if !strings.Contains(view, "rex is unreachable") || !strings.Contains(view, "run-w1") {
+		t.Fatalf("view must show the failure above the last rows:\n%s", view)
 	}
 	if cmd == nil {
-		t.Fatal("a failed read must keep the board refreshing")
+		t.Fatal("a failed read must keep refreshing")
+	}
+}
+
+// Pressing r must not add a second tick chain: the generation guards it.
+func TestBoardModelManualReadReplacesThePendingTick(t *testing.T) {
+	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }
+	m := newBoardModel(fetch, time.Second, nil, 0)
+	oldGen := m.gen
+
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	board := next.(boardModel)
+	if board.gen == oldGen {
+		t.Fatal("a manual read must start a new chain")
+	}
+	readMsg(t, cmd)
+
+	// The tick armed before the key press arrives late and must be ignored.
+	next, cmd = board.Update(boardTickMsg{gen: oldGen})
+	if cmd != nil {
+		t.Fatal("a stale tick must not start another read")
+	}
+	board = next.(boardModel)
+	// The read's own completion re-arms exactly one tick with the new chain.
+	_, cmd = board.Update(boardRefreshedMsg{})
+	if cmd == nil {
+		t.Fatal("the current chain must stay armed")
+	}
+}
+
+func TestBoardModelReportsUnreadableBlocks(t *testing.T) {
+	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return rows("a"), 3, nil }
+	m := newBoardModel(fetch, time.Second, nil, 0)
+	_, cmd := m.Update(boardTickMsg{gen: m.gen})
+	next, _ := m.Update(readMsg(t, cmd))
+	if view := next.(boardModel).View().Content; !strings.Contains(view, "3 block(s) unreadable") {
+		t.Fatalf("view does not report unreadable blocks:\n%s", view)
+	}
+}
+
+// A view that discards stderr must still show why rex failed.
+func TestErrTextKeepsTheDetailWrittenToStderr(t *testing.T) {
+	var notes bytes.Buffer
+	notes.WriteString("uta: rex: connect: connection refused\n")
+	got := errText(&cli.ExitError{Code: cli.ExitUsage}, &notes)
+	if !strings.Contains(got.Error(), "connection refused") {
+		t.Fatalf("error = %q, want the stderr detail", got)
 	}
 
-	next, cmd = board.Update(boardTickMsg{})
-	msg, ok = cmd().(boardRefreshedMsg)
-	if !ok || msg.err != nil {
-		t.Fatalf("second read = %+v, want rows", msg)
-	}
-	next, _ = next.Update(msg)
-	board = next.(boardModel)
-	if !strings.Contains(board.View().Content, "run-w1") {
-		t.Fatalf("view does not show the row:\n%s", board.View().Content)
+	if got := errText(&cli.ExitError{Code: cli.ExitUsage}, &bytes.Buffer{}); got.Error() != "rex is unreachable" {
+		t.Fatalf("error = %q, want the fallback", got)
 	}
 }
 
 func TestBoardModelQuitsAndRefreshesOnKeys(t *testing.T) {
-	fetch := func(context.Context) ([]looppkg.Terminal, error) { return nil, nil }
-	m := newBoardModel(fetch, time.Second)
+	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }
+	m := newBoardModel(fetch, time.Second, nil, 0)
 
 	for _, tc := range []struct {
 		key  tea.KeyPressMsg
@@ -81,16 +128,11 @@ func TestBoardModelQuitsAndRefreshesOnKeys(t *testing.T) {
 	}
 
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if cmd == nil {
-		t.Fatal("r must trigger a read")
-	}
-	if _, ok := cmd().(boardRefreshedMsg); !ok {
-		t.Fatalf("r returned %T, want boardRefreshedMsg", cmd())
-	}
+	readMsg(t, cmd)
 }
 
 func TestBoardModelIgnoresUnrelatedMessages(t *testing.T) {
-	m := newBoardModel(func(context.Context) ([]looppkg.Terminal, error) { return nil, nil }, time.Second)
+	m := newBoardModel(func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }, time.Second, nil, 0)
 	if _, cmd := m.Update(struct{}{}); cmd != nil {
 		t.Fatal("an unrelated message must not schedule work")
 	}

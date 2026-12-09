@@ -1,13 +1,16 @@
 package loop
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
 )
 
@@ -16,43 +19,56 @@ import (
 // call per block, so the interval is deliberately coarse.
 const defaultBoardInterval = 2 * time.Second
 
-// boardFetcher reads the blocks a board shows.
-type boardFetcher func(ctx context.Context) ([]looppkg.Terminal, error)
+// boardReadTimeout bounds one refresh. It is deliberately longer than the
+// interval: a slow read must finish, not pile up behind the next one.
+const boardReadTimeout = 20 * time.Second
+
+// boardFetcher reads the blocks a board shows, plus how many it could not read.
+type boardFetcher func(ctx context.Context) ([]looppkg.Terminal, int, error)
 
 type boardModel struct {
 	fetch    boardFetcher
 	interval time.Duration
 	rows     []looppkg.Terminal
+	unread   int
 	err      error
+	// gen numbers the one refresh chain that may arm the next tick. A manual
+	// read replaces the pending chain by bumping it, so pressing r cannot double
+	// the refresh rate.
+	gen int
 }
 
-func newBoardModel(fetch boardFetcher, interval time.Duration) boardModel {
+// newBoardModel starts from rows the caller already read, so the first frame is
+// the board rather than an empty screen.
+func newBoardModel(fetch boardFetcher, interval time.Duration, rows []looppkg.Terminal, unread int) boardModel {
 	if interval <= 0 {
 		interval = defaultBoardInterval
 	}
-	return boardModel{fetch: fetch, interval: interval}
+	return boardModel{fetch: fetch, interval: interval, rows: rows, unread: unread}
 }
 
 func (m boardModel) Init() tea.Cmd { return m.tick() }
 
 func (m boardModel) tick() tea.Cmd {
-	return tea.Tick(m.interval, func(time.Time) tea.Msg { return boardTickMsg{} })
+	gen := m.gen
+	return tea.Tick(m.interval, func(time.Time) tea.Msg { return boardTickMsg{gen: gen} })
 }
 
-type boardTickMsg struct{}
+type boardTickMsg struct{ gen int }
 
 // boardRefreshedMsg carries one read of the blocks back to the model.
 type boardRefreshedMsg struct {
-	rows []looppkg.Terminal
-	err  error
+	rows   []looppkg.Terminal
+	unread int
+	err    error
 }
 
 func (m boardModel) refresh() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), boardReadTimeout)
 		defer cancel()
-		rows, err := m.fetch(ctx)
-		return boardRefreshedMsg{rows: rows, err: err}
+		rows, unread, err := m.fetch(ctx)
+		return boardRefreshedMsg{rows: rows, unread: unread, err: err}
 	}
 }
 
@@ -63,12 +79,22 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "esc", "ctrl+c":
 			return m, tea.Quit
 		case "r":
+			m.gen++
 			return m, m.refresh()
 		}
 	case boardTickMsg:
+		if msg.gen != m.gen {
+			return m, nil // a chain replaced by a manual read
+		}
 		return m, m.refresh()
 	case boardRefreshedMsg:
-		m.rows, m.err = msg.rows, msg.err
+		if msg.err != nil {
+			// Keep the last good rows: a board that blanks its own rows on a
+			// failed read reports every lane as gone.
+			m.err = msg.err
+			return m, m.tick()
+		}
+		m.rows, m.unread, m.err = msg.rows, msg.unread, nil
 		return m, m.tick()
 	}
 	return m, nil
@@ -79,7 +105,24 @@ func (m boardModel) View() tea.View {
 	if m.err != nil {
 		fmt.Fprintf(&b, "board: %v\n\n", m.err)
 	}
+	if m.unread > 0 {
+		fmt.Fprintf(&b, "board: %d block(s) unreadable this pass\n\n", m.unread)
+	}
 	b.WriteString(looppkg.RenderBoard(m.rows))
 	b.WriteString("\n\nq quit · r refresh")
 	return tea.NewView(b.String())
+}
+
+// errText turns a read failure into something a view can show. rex verbs report
+// a dead server by writing the detail to stderr and returning a bare exit code;
+// a view that discards stderr would otherwise print "board: " and nothing else.
+func errText(err error, notes *bytes.Buffer) error {
+	if text := strings.TrimSpace(notes.String()); text != "" {
+		return errors.New(text)
+	}
+	var ee *cli.ExitError
+	if errors.As(err, &ee) && ee.Err == nil {
+		return errors.New("rex is unreachable")
+	}
+	return err
 }

@@ -1,9 +1,9 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,12 +49,19 @@ func toLoopStatuses(recs []rex.ProgramStatus) []looppkg.RexStatus {
 }
 
 func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug string) ([]looppkg.Terminal, error) {
+	list, _, err := rexTerminalsCount(ctx, env, client, runSlug)
+	return list, err
+}
+
+// rexTerminalsCount also reports how many blocks it could not read, so a caller
+// that draws the list can say so instead of quietly showing fewer rows.
+func rexTerminalsCount(ctx context.Context, env *cli.Env, client *rex.Client, runSlug string) (list []looppkg.Terminal, skipped int, err error) {
 	self := env.Getenv("REX_BLOCK")
 	var recorded map[string]bool
 	if runSlug != "" {
-		wsRoot, err := env.Root()
-		if err != nil {
-			return nil, err
+		wsRoot, rootErr := env.Root()
+		if rootErr != nil {
+			return nil, 0, rootErr
 		}
 		if blocks, ok := looppkg.ReadBlocks(wsRoot, runSlug); ok {
 			recorded = make(map[string]bool, len(blocks))
@@ -68,10 +75,10 @@ func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug
 
 	blocks, err := client.ListBlocks(ctx)
 	if err != nil {
-		return nil, mustRex(env, err)
+		return nil, 0, mustRex(env, err)
 	}
 
-	list := make([]looppkg.Terminal, 0, len(blocks))
+	list = make([]looppkg.Terminal, 0, len(blocks))
 	for _, b := range blocks {
 		if b.BlockID == self {
 			continue
@@ -92,10 +99,12 @@ func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug
 		}
 		proc, err := client.BlockProcess(ctx, b.BlockID)
 		if err != nil {
+			skipped++
 			continue
 		}
 		recs, err := client.BlockProgramStatus(ctx, b.BlockID)
 		if err != nil {
+			skipped++
 			continue
 		}
 		list = append(list, looppkg.RexTerminal(b.BlockID, b.Label, toLoopProcess(proc), toLoopStatuses(recs)))
@@ -108,11 +117,12 @@ func rexTerminals(ctx context.Context, env *cli.Env, client *rex.Client, runSlug
 		}
 		screen, err := client.Capture(ctx, list[i].Address)
 		if err != nil {
+			skipped++
 			continue
 		}
 		list[i].PausedOnBg = looppkg.PausedOnBackgroundTask(screen)
 	}
-	return list, nil
+	return list, skipped, nil
 }
 
 func boardCommand(env *cli.Env) *cobra.Command {
@@ -133,7 +143,7 @@ func boardCommand(env *cli.Env) *cobra.Command {
 				}
 			}
 			client := newRexClient(env)
-			list, err := rexTerminals(c.Context(), env, client, runSlug)
+			list, skipped, err := rexTerminalsCount(c.Context(), env, client, runSlug)
 			if err != nil {
 				return err
 			}
@@ -141,14 +151,22 @@ func boardCommand(env *cli.Env) *cobra.Command {
 				return cli.WriteJSON(env.Stdout, list)
 			}
 			if live && tui.Interactive(env) {
-				// The view owns the screen, so stray diagnostics go nowhere rather
-				// than through the middle of a redraw.
+				// The view owns the screen, so diagnostics are collected rather than
+				// printed through a redraw, and a failure keeps its text.
 				quiet := *env
-				quiet.Stderr = io.Discard
-				fetch := func(ctx context.Context) ([]looppkg.Terminal, error) {
-					return rexTerminals(ctx, &quiet, client, runSlug)
+				fetch := func(ctx context.Context) ([]looppkg.Terminal, int, error) {
+					var notes bytes.Buffer
+					quiet.Stderr = &notes
+					rows, unread, err := rexTerminalsCount(ctx, &quiet, client, runSlug)
+					if err != nil {
+						return nil, 0, errText(err, &notes)
+					}
+					return rows, unread, nil
 				}
-				return tui.Run(env, newBoardModel(fetch, interval))
+				return tui.Run(env, newBoardModel(fetch, interval, list, skipped))
+			}
+			if skipped > 0 {
+				fmt.Fprintf(env.Stderr, "board: %d block(s) unreadable this pass\n", skipped)
 			}
 			_, err = fmt.Fprintln(env.Stdout, looppkg.RenderBoard(list))
 			return err
