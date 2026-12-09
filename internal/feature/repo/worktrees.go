@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/azusachino/uta/internal/cli"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/azusachino/uta/internal/workstation"
 	"github.com/spf13/cobra"
 )
@@ -61,6 +62,16 @@ Stale admin entries whose directory is already gone are cleared by git itself.`,
 				return &cli.ExitError{Code: cli.ExitUsage}
 			}
 			if prune {
+				if apply && tui.Interactive(env) {
+					// Say what would go before asking: a confirmation whose only
+					// evidence is the word "prune" is a guess.
+					if err := scan.prune(false, env.Stdout); err != nil {
+						return err
+					}
+					if err := tui.RunConfirm(env, "remove these worktrees and their landed branches?", nil); err != nil {
+						return err
+					}
+				}
 				return scan.prune(apply, env.Stdout)
 			}
 			return scan.report(every, asJSON, env.Stdout)

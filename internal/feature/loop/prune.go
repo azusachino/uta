@@ -6,6 +6,7 @@ import (
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/rex"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -95,16 +96,29 @@ Without --apply it prints what it would close and closes nothing.`,
 				if b.Label != nil && *b.Label != "" {
 					label = *b.Label
 				}
-				if apply {
-					if err := client.CloseBlock(ctx, rec.ID); err != nil {
+				rows = append(rows, looppkg.PruneRow{ID: rec.ID, Label: label, State: state})
+			}
+
+			// List first, then ask, then close: a confirmation can only be
+			// answered by someone who has seen what would go.
+			if apply && tui.Interactive(env) {
+				if err := printPrune(env, rows, false); err != nil {
+					return err
+				}
+				if err := tui.RunConfirm(env, fmt.Sprintf("close these %d block(s)?", len(rows)), nil); err != nil {
+					return err
+				}
+			}
+			if apply {
+				for _, row := range rows {
+					if err := client.CloseBlock(ctx, row.ID); err != nil {
 						if printErr := printPrune(env, rows, true); printErr != nil {
 							return printErr
 						}
-						fmt.Fprintf(env.Stderr, "prune:close-failed: %s %s\n", rec.ID, label)
+						fmt.Fprintf(env.Stderr, "prune:close-failed: %s %s\n", row.ID, row.Label)
 						return mustRex(env, err)
 					}
 				}
-				rows = append(rows, looppkg.PruneRow{ID: rec.ID, Label: label, State: state})
 			}
 			return printPrune(env, rows, apply)
 		},
