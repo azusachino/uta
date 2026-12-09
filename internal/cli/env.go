@@ -47,6 +47,10 @@ type Env struct {
 	Now      func() time.Time
 	EnvVar   func(string) string
 	Hostname func() (string, error)
+	// TerminalFn reports whether a stream is an interactive terminal. A surface that
+	// would prompt asks here, so a test can answer without borrowing a pty. Nil
+	// means the real probe, tui.IsTerminal.
+	TerminalFn func(stream any) bool
 }
 
 // Getenv reads one environment variable from EnvVar, falling back to the

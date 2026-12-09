@@ -23,6 +23,7 @@ uta's first slice allowed no dependencies beyond `cobra` and `BurntSushi/toml`. 
 | `github.com/bmatcuk/doublestar/v4` | Repo-relative glob matching (`*`, `**`) in `loop.MatchesScopeRule` |
 | `github.com/google/shlex` | Shell-style tokenizing of role launch commands |
 | `gopkg.in/yaml.v3` | YAML frontmatter in role templates |
+| `golang.org/x/term` | The terminal probe in `internal/tui`; a file-mode check cannot tell a tty from `/dev/null` |
 | `text/tabwriter` (stdlib) | Column-aligned tables (`internal/table`) |
 
 ## Replacements made

@@ -11,6 +11,7 @@ import (
 	"github.com/azusachino/uta/internal/cli"
 	"github.com/azusachino/uta/internal/sys"
 	"github.com/azusachino/uta/internal/table"
+	"github.com/azusachino/uta/internal/tui"
 )
 
 // remoteProtocols is the transport allowlist every network git command carries,
@@ -144,10 +145,10 @@ func (g gitRunner) aheadBehind(dir string, ranges ...string) (behind, ahead stri
 // progress overwrites a single progress line on stderr, silent unless stderr is
 // a terminal: a redirected run must never gain carriage-return noise.
 func progress(w io.Writer, done, total int) {
-	file, ok := w.(*os.File)
-	if !ok || !isTerminal(file) {
+	if !tui.IsTerminal(w) {
 		return
 	}
+	file := w.(*os.File)
 	filled := progressWidth * done / total
 	bar := strings.Repeat("#", filled) + strings.Repeat("-", progressWidth-filled)
 	fmt.Fprintf(file, "\r[%s] %d/%d", bar, done, total)
@@ -155,16 +156,10 @@ func progress(w io.Writer, done, total int) {
 
 // progressDone ends the progress line, again only on a terminal.
 func progressDone(w io.Writer) {
-	file, ok := w.(*os.File)
-	if !ok || !isTerminal(file) {
+	if !tui.IsTerminal(w) {
 		return
 	}
-	fmt.Fprint(file, "\n")
-}
-
-func isTerminal(file *os.File) bool {
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	fmt.Fprint(w.(*os.File), "\n")
 }
 
 // writeTable prints the header, its dash underline and the rows, matching the
