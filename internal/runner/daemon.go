@@ -98,6 +98,11 @@ type Daemon struct {
 	Now  func() time.Time
 	Logf func(format string, args ...any)
 
+	// Nonce returns the per-review token a reviewer must echo in its verdict, so a
+	// verdict quoted in the diff or a tool output on screen never counts. Nil means
+	// a random token; a test may return a fixed one, or "" to switch the check off.
+	Nonce func() string
+
 	// DryRun reports the plan and writes nothing: no journal line, no claim, no
 	// container and no uta verb.
 	DryRun bool

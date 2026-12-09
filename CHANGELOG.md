@@ -4,6 +4,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## Unreleased
 
+### Changed
+
+- **Host reviewers run as interactive rex blocks.** A `host-readonly` review route no longer runs `claude -p` or `agy -p`: the runner starts `claude --tools Read,Grep,Glob --strict-mcp-config --permission-mode auto` or `agy --mode plan` in a rex block in the run's review snapshot, through a launcher now shared with `uta loop dispatch` (`internal/agent`). It accepts the folder-trust dialog only inside its own state directory, otherwise the run stops with `loop:trust-dialog`; at `lane_timeout` it sends Escape, closes the block and stops the run with "the reviewer timed out", whatever the screen showed, instead of recording a verdict nobody gave; the verdict is read from the screen and counts only when it carries the review's random nonce, so a verdict quoted in the diff on screen never approves; a reviewer that ended in error never approves. Podman agents are unchanged, except that their prompt asks for the same nonce. See [decision 0008](docs/decisions/0008-host-reviewers-run-in-rex-blocks.md).
+
 ### Added
 
 - **A folder-trust dialog nobody answered is reported, not waited on.** `claude` and `agy` open a folder-trust dialog before they report any status. `uta loop dispatch` still accepts it on a recorded lane, and now watches the first screen of any agent it starts; if the window ends with the dialog on screen, it prints the started line, then `loop:trust-dialog <block-id>: <cli> asks to trust <cwd>` on stderr, and exits `3` with the block kept open. `uta loop wait` returns the same message at once for a watched block that has no status yet and shows the dialog, instead of waiting out `--timeout` on it. The new machine code and exit use are recorded in [decision 0007](docs/decisions/0007-trust-dialog-stop.md).

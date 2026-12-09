@@ -122,9 +122,20 @@ inside a container.
   families the run already used, snapshots the diff against the base ref the mirror
   gave the runner's own copy, the claimed issue and the gate log into `review/`,
   and runs the reviewer read-only: `pi` in a container mounting only that snapshot
-  with `--tools read`, or `claude`/`agy` on the host, where `claude` keeps only
-  `Read,Grep,Glob` and runs `--strict-mcp-config`. It must answer a JSON verdict,
-  and the last verdict object it prints is the answer, so a quoted
+  with `--tools read`, or `claude`/`agy` on the host as an interactive reviewer in a
+  rex block (never `-p`): `claude` keeps only `Read,Grep,Glob`, runs
+  `--strict-mcp-config` and `--permission-mode auto`, and `agy` runs `--mode plan`.
+  The runner starts it with the launcher `uta loop dispatch` uses
+  (`internal/agent`): `rex run` labelled `<run>-review` in `review/`, the first
+  screen watched for a folder-trust dialog, the turn over when the block's program
+  status leaves working. The runner accepts the trust dialog only because `review/`
+  is a directory it created under its own state dir; a dialog on any other directory
+  stops the step with `loop:trust-dialog`. At `lane_timeout` it sends Escape, closes
+  the block and records `timed out after <duration>`. Host reviewers run on
+  subscriptions and record no tokens, so `daily_token_cap` bounds gateway spend only.
+  The reviewer must answer a JSON verdict as its final message, which the runner
+  reads with `rex capture` before it closes the block, and the last verdict object
+  on screen is the answer, so a quoted
   `{"verdict":"pass"}` in the diff cannot approve; anything unparseable is a
   rejection, never a pass. `verdict.json` and a `verdict` event record the answer.
 - **Landing.** `uta git push`, `uta pr open` and `uta pr merge` run against the
