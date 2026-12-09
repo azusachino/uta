@@ -134,6 +134,9 @@ func TestHostReviewerTimeoutSendsEscapeAndClosesTheBlock(t *testing.T) {
 	if run.Err == nil || !strings.Contains(run.Err.Error(), "timed out after 30ms") {
 		t.Fatalf("err = %v, want a timeout reason", run.Err)
 	}
+	if !run.TimedOut {
+		t.Fatalf("run = %+v, want TimedOut set", run)
+	}
 	if f.ran("rex send-key -b blk1 escape") != 1 || f.ran("rex block close") != 1 {
 		t.Fatalf("calls = %v, want Escape then close", f.calls)
 	}

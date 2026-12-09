@@ -68,6 +68,7 @@ type reviewerRun struct {
 	Text      string
 	Tokens    int64
 	RateLimit bool
+	TimedOut  bool
 	Err       error
 }
 
@@ -115,9 +116,13 @@ func (d *Daemon) review(ctx context.Context, handle RunHandle, action Action, no
 	}
 
 	answer, parsed := parseReviewVerdict(run.Text, run.Nonce)
-	if !parsed && run.Err != nil && strings.TrimSpace(run.Text) == "" {
-		// The reviewer never answered at all, so there is no verdict to record
-		// and nothing a fixer could act on.
+	if !parsed && run.Err != nil && (run.TimedOut || strings.TrimSpace(run.Text) == "") {
+		// The reviewer never answered, so there is no verdict to record and
+		// nothing a fixer could act on. A timed-out rex reviewer still leaves its
+		// interface on screen, so a timeout stops whatever text was captured.
+		if run.TimedOut {
+			return d.stop(ctx, handle, action, fmt.Sprintf("the reviewer timed out after %s", time.Duration(d.Config.LaneTimeout)), now)
+		}
 		return d.stop(ctx, handle, action, "the reviewer did not run: "+run.Err.Error(), now)
 	}
 	summary := strings.TrimSpace(answer.Summary)
@@ -234,6 +239,7 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 			Text:      parsed.FinalText,
 			Tokens:    parsed.TotalTokens,
 			RateLimit: parsed.IsRateLimited,
+			TimedOut:  result.TimedOut,
 			Err:       err,
 			Nonce:     nonce,
 		}
@@ -303,10 +309,12 @@ func (d *Daemon) runHostReviewer(ctx context.Context, client *rex.Client, paths 
 	defer cancel()
 	waitErr := agent.WaitSettled(waitCtx, client, id, reviewPollInterval)
 	var runErr error
+	timedOut := false
 	if waitErr != nil {
 		if ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded) {
 			keyCtx := context.WithoutCancel(ctx)
 			_, _ = client.SendKeys(keyCtx, id, "escape")
+			timedOut = true
 			runErr = fmt.Errorf("the %s reviewer timed out after %s", route.Harness, timeout)
 		} else {
 			runErr = waitErr
@@ -316,7 +324,7 @@ func (d *Daemon) runHostReviewer(ctx context.Context, client *rex.Client, paths 
 	if capErr != nil && runErr == nil {
 		runErr = fmt.Errorf("read the reviewer's screen: %w", capErr)
 	}
-	return reviewerRun{Text: text, RateLimit: IsRateLimitError(text), Err: runErr}
+	return reviewerRun{Text: text, RateLimit: IsRateLimitError(text), TimedOut: timedOut, Err: runErr}
 }
 
 // ownsDir reports whether dir is inside the runner's own state directory, which the
