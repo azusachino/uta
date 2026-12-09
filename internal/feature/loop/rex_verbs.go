@@ -117,7 +117,8 @@ func rexTerminalsCount(ctx context.Context, env *cli.Env, client *rex.Client, ru
 		}
 		screen, err := client.Capture(ctx, list[i].Address)
 		if err != nil {
-			skipped++
+			// The row is on screen; only its liveness hint is missing, so it is
+			// not counted as an unreadable block.
 			continue
 		}
 		list[i].PausedOnBg = looppkg.PausedOnBackgroundTask(screen)
@@ -152,10 +153,12 @@ func boardCommand(env *cli.Env) *cobra.Command {
 			}
 			if live && tui.Interactive(env) {
 				// The view owns the screen, so diagnostics are collected rather than
-				// printed through a redraw, and a failure keeps its text.
-				quiet := *env
+				// printed through a redraw, and a failure keeps its text. Each read
+				// gets its own copy of the environment, so two reads cannot share a
+				// buffer.
 				fetch := func(ctx context.Context) ([]looppkg.Terminal, int, error) {
 					var notes bytes.Buffer
+					quiet := *env
 					quiet.Stderr = &notes
 					rows, unread, err := rexTerminalsCount(ctx, &quiet, client, runSlug)
 					if err != nil {

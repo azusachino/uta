@@ -56,29 +56,38 @@ func TestBoardModelKeepsRowsOnFailedRead(t *testing.T) {
 	}
 }
 
-// Pressing r must not add a second tick chain: the generation guards it.
+// Pressing r must not add a second tick chain, including when the key arrives
+// after a read started: the generation guards both the tick and its result.
 func TestBoardModelManualReadReplacesThePendingTick(t *testing.T) {
 	fetch := func(context.Context) ([]looppkg.Terminal, int, error) { return nil, 0, nil }
 	m := newBoardModel(fetch, time.Second, nil, 0)
 	oldGen := m.gen
 
-	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	// A read is in flight behind this tick.
+	_, tickCmd := m.Update(boardTickMsg{gen: oldGen})
+
+	// The key lands before that read comes back.
+	next, keyCmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	board := next.(boardModel)
 	if board.gen == oldGen {
 		t.Fatal("a manual read must start a new chain")
 	}
-	readMsg(t, cmd)
 
-	// The tick armed before the key press arrives late and must be ignored.
-	next, cmd = board.Update(boardTickMsg{gen: oldGen})
+	// The older read still updates the rows, but must not arm a second chain.
+	stale := readMsg(t, tickCmd)
+	next, cmd := board.Update(stale)
 	if cmd != nil {
-		t.Fatal("a stale tick must not start another read")
+		t.Fatal("a stale read must not arm another tick")
 	}
+
+	// The current read re-arms exactly one tick.
+	next, cmd = next.(boardModel).Update(readMsg(t, keyCmd))
 	board = next.(boardModel)
-	// The read's own completion re-arms exactly one tick with the new chain.
-	_, cmd = board.Update(boardRefreshedMsg{})
 	if cmd == nil {
 		t.Fatal("the current chain must stay armed")
+	}
+	if _, cmd := board.Update(boardTickMsg{gen: board.gen}); cmd == nil {
+		t.Fatal("the armed chain must survive one round")
 	}
 }
 

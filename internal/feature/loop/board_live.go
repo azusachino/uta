@@ -58,17 +58,19 @@ type boardTickMsg struct{ gen int }
 
 // boardRefreshedMsg carries one read of the blocks back to the model.
 type boardRefreshedMsg struct {
+	gen    int
 	rows   []looppkg.Terminal
 	unread int
 	err    error
 }
 
 func (m boardModel) refresh() tea.Cmd {
+	gen := m.gen
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), boardReadTimeout)
 		defer cancel()
 		rows, unread, err := m.fetch(ctx)
-		return boardRefreshedMsg{rows: rows, unread: unread, err: err}
+		return boardRefreshedMsg{gen: gen, rows: rows, unread: unread, err: err}
 	}
 }
 
@@ -88,13 +90,18 @@ func (m boardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.refresh()
 	case boardRefreshedMsg:
+		// Rows from any read are newer than what is on screen, but only the chain
+		// that is still current may arm the next tick.
 		if msg.err != nil {
 			// Keep the last good rows: a board that blanks its own rows on a
 			// failed read reports every lane as gone.
 			m.err = msg.err
-			return m, m.tick()
+		} else {
+			m.rows, m.unread, m.err = msg.rows, msg.unread, nil
 		}
-		m.rows, m.unread, m.err = msg.rows, msg.unread, nil
+		if msg.gen != m.gen {
+			return m, nil
+		}
 		return m, m.tick()
 	}
 	return m, nil
