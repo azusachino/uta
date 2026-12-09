@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/azusachino/uta/internal/agent"
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/rex"
@@ -252,11 +253,7 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 			}
 
 			client := newRexClient(env)
-			id, err := client.RunBlock(ctx, rex.RunBlockOptions{
-				Label: full,
-				Cwd:   launchCwd,
-				Args:  argv,
-			})
+			id, err := agent.Start(ctx, client, full, launchCwd, argv)
 			if err != nil {
 				return mustRex(env, err)
 			}
@@ -314,65 +311,23 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 
 // autoTrustFirstScreen accepts a folder-trust dialog on a recorded lane's first screen. It
 // reports true when the window ends with a dialog still on screen that was not accepted, so
-// dispatch can hand it to the owner. The window stops early once the block reports a status,
-// because an agent reports one only after it is past the dialog.
+// dispatch can hand it to the owner. The watching itself is agent.TrustFirstScreen.
 func autoTrustFirstScreen(ctx context.Context, env *cli.Env, client *rex.Client, wsRoot, runSlug, blockID, cliBin, cwd string) bool {
-	if cliBin != "agy" && cliBin != "claude" {
-		return false
-	}
-	lanes := looppkg.ReadLanes(wsRoot, runSlug)
-	deadline := time.NewTimer(trustTimeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(trustInterval)
-	defer ticker.Stop()
-
-	var last string
-	for {
-		screen, err := client.Capture(ctx, blockID)
-		if err == nil {
-			last = screen
-			if looppkg.IsTrustDialog(cliBin, screen, cwd, lanes) {
-				if cliBin == "agy" {
-					_, _ = client.SendKeys(ctx, blockID, "enter")
-				} else {
-					_, _ = client.SendKeys(ctx, blockID, "down", "enter")
-				}
-				at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
-				_ = looppkg.LogEventAt(wsRoot, blockID, "auto-trust", at)
-				return false
-			}
-		}
-		if reportsStatus(ctx, client, blockID) {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline.C:
-			return looppkg.IsFolderTrustDialog(cliBin, last)
-		case <-ticker.C:
-		}
-	}
-}
-
-// reportsStatus reports whether a block has published a program status yet.
-func reportsStatus(ctx context.Context, client *rex.Client, blockID string) bool {
-	recs, err := client.BlockProgramStatus(ctx, blockID)
-	if err != nil {
-		return false
-	}
-	for _, r := range recs {
-		if r.State != "" {
-			return true
-		}
-	}
-	return false
+	return agent.TrustFirstScreen(ctx, client, blockID, cliBin, cwd, agent.TrustOptions{
+		Trusted:  looppkg.ReadLanes(wsRoot, runSlug),
+		Window:   trustTimeout,
+		Interval: trustInterval,
+		OnAccept: func() {
+			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
+			_ = looppkg.LogEventAt(wsRoot, blockID, "auto-trust", at)
+		},
+	})
 }
 
 // trustDialogLine is the message for a folder-trust dialog nobody answered. dispatch prints
 // it to stderr and wait prints it as its result.
 func trustDialogLine(blockID, cliBin, cwd string) string {
-	return fmt.Sprintf("loop:trust-dialog %s: %s asks to trust %s; read it (uta loop read %s), then answer with uta loop keys %s down enter (claude) or enter (agy)", blockID, cliBin, cwd, blockID, blockID)
+	return agent.TrustDialogLine(blockID, cliBin, cwd)
 }
 
 func bgCommand(env *cli.Env) *cobra.Command {
