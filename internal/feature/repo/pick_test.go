@@ -36,6 +36,36 @@ func TestPickRefusesWithoutTheOptIn(t *testing.T) {
 	}
 }
 
+// The picker is the whole selection: a name or -g beside it would be dropped
+// silently, so it is a usage error instead.
+func TestPickRefusesASecondSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"name", []string{"context", "alpha", "--pick"}},
+		{"group", []string{"sync", "-g", "delta", "--pick"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t, catalog, "vendor/alpha")
+			env := envFor(root, nil)
+			env.EnvVar = func(key string) string {
+				if key == "UTA_INTERACTIVE" {
+					return "1"
+				}
+				return ""
+			}
+			code, stdout, stderr := runRepoCmd(env, tc.args...)
+			if code != cli.ExitUsage {
+				t.Fatalf("code = %d, want %d (stdout=%q stderr=%q)", code, cli.ExitUsage, stdout, stderr)
+			}
+			if !strings.Contains(stderr, "cannot be combined") {
+				t.Fatalf("stderr = %q, want the conflict named", stderr)
+			}
+		})
+	}
+}
+
 // The plain path must not change: no --pick, no picker, no extra output.
 func TestPickIsNotImplicit(t *testing.T) {
 	root := fixture(t, catalog, "vendor/alpha")

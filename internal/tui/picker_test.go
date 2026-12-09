@@ -55,7 +55,7 @@ func TestPickerSelectsTheFocusedItem(t *testing.T) {
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatalf("enter returned %T, want quit", cmd())
 	}
-	if got := m.Chosen(); got != "uta" {
+	if got := m.Chosen().Value; got != "uta" {
 		t.Fatalf("chosen = %q, want the first item", got)
 	}
 }
@@ -64,7 +64,7 @@ func TestPickerMovesAndChooses(t *testing.T) {
 	m := pickerFixture()
 	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if got := m.Chosen(); got != "harus-nix" {
+	if got := m.Chosen().Value; got != "harus-nix" {
 		t.Fatalf("chosen = %q, want the second item", got)
 	}
 }
@@ -83,7 +83,7 @@ func TestPickerFiltersBeforeChoosing(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("enter with a filter applied must choose")
 	}
-	if got := m.Chosen(); got != "harus-nix" {
+	if got := m.Chosen().Value; got != "harus-nix" {
 		t.Fatalf("chosen = %q, want the only match", got)
 	}
 }
@@ -93,8 +93,45 @@ func TestPickerCtrlCAborts(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("ctrl+c must quit")
 	}
-	if !m.Aborted() || m.Chosen() != "" {
-		t.Fatalf("aborted=%v chosen=%q, want an abort with no choice", m.Aborted(), m.Chosen())
+	if !m.Aborted() || m.Picked() {
+		t.Fatalf("aborted=%v picked=%v, want an abort with no choice", m.Aborted(), m.Picked())
+	}
+}
+
+// The help bar offers "/" and "?", so those keys must keep their list meaning
+// instead of being typed into a filter the app opened for them.
+func TestPickerLeavesTheListKeysAlone(t *testing.T) {
+	m := pickerFixture()
+	m, _ = press(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	if m.list.FilterInput.Value() != "" {
+		t.Fatalf("filter text = %q, want / to open an empty filter", m.list.FilterInput.Value())
+	}
+	if m.list.FilterState() == list.Unfiltered {
+		t.Skip("this list version does not bind / to filtering")
+	}
+}
+
+// A capital letter is a shifted rune, not a modified key: it must start a filter.
+func TestPickerTypingStartsTheFilterWithShift(t *testing.T) {
+	m := pickerFixture()
+	m, cmd := press(m, tea.KeyPressMsg{Code: 'N', Text: "N", Mod: tea.ModShift})
+	m = pump(t, m, cmd)
+	if m.list.FilterState() == list.Unfiltered {
+		t.Fatal("a shifted letter must start the filter")
+	}
+}
+
+// The list filters asynchronously; enter applies the query itself so a fast
+// typist cannot choose the match for an earlier prefix.
+func TestPickerEnterAppliesTheWholeQuery(t *testing.T) {
+	m := pickerFixture()
+	for _, r := range "nix" {
+		m, _ = press(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	// No FilterMatchesMsg is delivered: the pending filter is still nil.
+	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := m.Chosen().Value; got != "harus-nix" {
+		t.Fatalf("chosen = %q, want the whole query applied", got)
 	}
 }
 

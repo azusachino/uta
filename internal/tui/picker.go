@@ -8,11 +8,13 @@ import (
 )
 
 // PickerItem is one choice: the value a verb acts on, with the text a person
-// reads to tell it apart.
+// reads to tell it apart. Kind names what the value is, so a caller never has to
+// infer it from a prefix the value itself could contain.
 type PickerItem struct {
 	Value string
 	Title string
 	Desc  string
+	Kind  string
 }
 
 type pickerItem struct{ PickerItem }
@@ -28,7 +30,8 @@ func (i pickerItem) FilterValue() string { return i.PickerItem.Title + " " + i.P
 // opens it, reads Chosen, and continues on the plain path it already had.
 type PickerModel struct {
 	list    list.Model
-	chosen  string
+	chosen  PickerItem
+	chose   bool
 	aborted bool
 }
 
@@ -69,13 +72,15 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "enter":
 			// Enter accepts the highlighted match even while the filter is being
-			// typed: the list only applies its filter once it leaves the Filtering
-			// state, so leaving it here is what makes one keypress enough.
+			// typed. The list filters asynchronously, so apply the query
+			// synchronously first: otherwise a pasted query followed by enter
+			// chooses the match for an earlier prefix.
 			if m.list.FilterState() == list.Filtering {
+				m.list.SetFilterText(m.list.FilterInput.Value())
 				m.list.SetFilterState(list.FilterApplied)
 			}
 			if item, ok := m.list.SelectedItem().(pickerItem); ok {
-				m.chosen = item.Value
+				m.chosen, m.chose = item.PickerItem, true
 				return m, tea.Quit
 			}
 		case "esc", "q":
@@ -83,12 +88,12 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.aborted = true
 				return m, tea.Quit
 			}
-		default:
+		}
+		if m.list.FilterState() == list.Unfiltered && startsFilter(msg) {
 			// Typing starts the filter: a person should not have to know that this
-			// list wants a key first.
-			if m.list.FilterState() == list.Unfiltered && msg.Text != "" && msg.Mod == 0 {
-				m.list.SetFilterState(list.Filtering)
-			}
+			// list wants a key first. Keys the list binds itself keep their
+			// meaning, so the help bar's "/" still opens an empty filter.
+			m.list.SetFilterState(list.Filtering)
 		}
 	}
 	var cmd tea.Cmd
@@ -100,8 +105,11 @@ func (m PickerModel) View() tea.View {
 	return tea.NewView(m.list.View())
 }
 
-// Chosen reports the value the person picked.
-func (m PickerModel) Chosen() string { return m.chosen }
+// Chosen reports the item the person picked.
+func (m PickerModel) Chosen() PickerItem { return m.chosen }
+
+// Picked reports whether a choice was made at all.
+func (m PickerModel) Picked() bool { return m.chose }
 
 // Aborted reports that the picker was closed without a choice.
 func (m PickerModel) Aborted() bool { return m.aborted }
@@ -109,21 +117,35 @@ func (m PickerModel) Aborted() bool { return m.aborted }
 // RunPicker opens the picker on the environment's streams. A caller reaches here
 // only after Interactive said so; a closed picker is a domain stop (exit 3) and
 // leaves the caller's verb with nothing to do.
-func RunPicker(env *cli.Env, title string, items []PickerItem, width, height int) (string, error) {
+func RunPicker(env *cli.Env, title string, items []PickerItem, width, height int) (PickerItem, error) {
 	final, err := tea.NewProgram(
 		NewPicker(title, items, width, height),
 		tea.WithInput(env.Stdin),
 		tea.WithOutput(env.Stdout),
 	).Run()
 	if err != nil {
-		return "", err
+		return PickerItem{}, err
 	}
 	picker, ok := final.(PickerModel)
 	if !ok {
-		return "", &cli.ExitError{Code: cli.ExitFail}
+		return PickerItem{}, &cli.ExitError{Code: cli.ExitFail}
 	}
-	if picker.Aborted() || picker.Chosen() == "" {
-		return "", &cli.ExitError{Code: cli.ExitStop}
+	if picker.Aborted() || !picker.Picked() {
+		return PickerItem{}, &cli.ExitError{Code: cli.ExitStop}
 	}
 	return picker.Chosen(), nil
+}
+
+// startsFilter reports whether a keypress should open the filter. A bare or
+// shifted printable rune qualifies; keys the list binds itself ("/" and "?" in
+// its help bar) and modified keys go through untouched.
+func startsFilter(msg tea.KeyPressMsg) bool {
+	if msg.Text == "" || msg.Mod&^(tea.ModShift) != 0 {
+		return false
+	}
+	switch msg.String() {
+	case "/", "?", "esc", "q", "enter", " ", "up", "down", "k", "j", "g", "G", "home", "end":
+		return false
+	}
+	return true
 }

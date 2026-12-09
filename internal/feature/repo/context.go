@@ -88,7 +88,7 @@ func contextCommand(env *cli.Env) *cobra.Command {
 				return err
 			}
 			if pick {
-				args, group, err = pickSelection(env, cat, "choose an entry or group")
+				args, group, err = pickSelection(env, cat, args, group, "choose an entry or group")
 				if err != nil {
 					return err
 				}

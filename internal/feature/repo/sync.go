@@ -91,7 +91,7 @@ func syncCommand(env *cli.Env) *cobra.Command {
 				// The picker decides the scope, so it also decides whether the
 				// workstation root joins the run: picking one entry is a scoped
 				// sync, exactly as naming it on the command line would be.
-				args, group, err = pickSelection(env, cat, "sync which entries?")
+				args, group, err = pickSelection(env, cat, args, group, "sync which entries?")
 				if err != nil {
 					return err
 				}

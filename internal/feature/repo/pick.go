@@ -11,10 +11,16 @@ import (
 )
 
 // pickSelection opens the catalog picker and returns what the person chose: one
-// entry name, or a group's name in group, never both. The picker is reached only
-// by an explicit flag because a missing argument already means "the whole
-// catalog" for these verbs.
-func pickSelection(env *cli.Env, cat *workstation.Catalog, title string) (names []string, group string, err error) {
+// entry name, or a group's name, never both. The picker is reached only by an
+// explicit flag because a missing argument already means "the whole catalog" for
+// these verbs, and a selected name or group beside it would be silently dropped.
+func pickSelection(env *cli.Env, cat *workstation.Catalog, given []string, group, title string) (names []string, pickedGroup string, err error) {
+	if len(given) > 0 || group != "" {
+		return nil, "", &cli.ExitError{
+			Code: cli.ExitUsage,
+			Err:  fmt.Errorf("--pick chooses the selection, so it cannot be combined with names or -g"),
+		}
+	}
 	if !tui.Interactive(env) {
 		return nil, "", &cli.ExitError{
 			Code: cli.ExitUsage,
@@ -26,24 +32,25 @@ func pickSelection(env *cli.Env, cat *workstation.Catalog, title string) (names 
 	for _, name := range cat.RepoOrder {
 		repo := cat.Repos[name]
 		desc := strings.TrimSpace(strings.Join([]string{repo.Class, repo.Gist}, " · "))
-		items = append(items, tui.PickerItem{Value: name, Title: name, Desc: desc})
+		items = append(items, tui.PickerItem{Value: name, Title: name, Desc: desc, Kind: "entry"})
 	}
 	for _, name := range groupOrder(cat) {
 		items = append(items, tui.PickerItem{
-			Value: "group:" + name,
+			Value: name,
 			Title: name,
 			Desc:  fmt.Sprintf("group · %d entries", len(cat.Groups[name])),
+			Kind:  "group",
 		})
 	}
 
-	value, err := tui.RunPicker(env, title, items, 0, 0)
+	chosen, err := tui.RunPicker(env, title, items, 0, 0)
 	if err != nil {
 		return nil, "", err
 	}
-	if group, ok := strings.CutPrefix(value, "group:"); ok {
-		return nil, group, nil
+	if chosen.Kind == "group" {
+		return nil, chosen.Value, nil
 	}
-	return []string{value}, "", nil
+	return []string{chosen.Value}, "", nil
 }
 
 // groupOrder sorts group names so the picker's rows do not move between runs.

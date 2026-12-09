@@ -42,7 +42,7 @@ The command is whatever that repo already defines. Never reimplement it here.`,
 				return err
 			}
 			if pick {
-				names, group, err = pickSelection(env, cat, "run in which entries?")
+				names, group, err = pickSelection(env, cat, names, group, "run in which entries?")
 				if err != nil {
 					return err
 				}
