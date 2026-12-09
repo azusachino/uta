@@ -30,5 +30,7 @@ Two smaller rules came out of the same review. uta must keep one terminal check 
 ## Consequences
 
 - A surface that prompts while nobody is attached is a defect, and the test that pins it is the fallback test each feature carries, not the presence of a pty.
+- **`UTA_INTERACTIVE` is a convenience, not a boundary.** An operator who exports it in a shell profile hands it to every process that shell starts, including an agent's rex block, which has a real pty on both ends. What keeps an agent run unblocked is the per-verb flag (rule 4), not the variable: a surface an agent can trigger without its flag must not prompt.
 - `UTA_INTERACTIVE` becomes part of the documented environment, and uta's behaviour with it unset is exactly what earlier versions did.
 - Interactive features arrive as separate verb flags and can be retired one at a time without touching the script contract.
+- The repo progress bar loses its private terminal check. Its behaviour is unchanged on a terminal, and where it used to write carriage-return frames into a character device such as `/dev/null` it now writes nothing, which no reader could observe.

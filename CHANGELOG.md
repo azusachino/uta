@@ -8,6 +8,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 - **An interactive layer is opted into, and one rule decides it.** `internal/tui` reads `UTA_INTERACTIVE` through `cli.Env`, requires stdin and stdout to be terminals, and owns the single terminal probe the repo progress bar now uses; the probe asks the terminal layer rather than reading a file mode, so `/dev/null` is not mistaken for a prompt surface. Future surfaces follow the rules in [decision 0009](docs/decisions/0009-interactive-surfaces-are-opted-into.md): reached by their own flag, a declined confirmation exits `3` without mutating, quitting never cancels a mutation. Nothing prompts today: the package is the gate the coming surfaces share.
 
+### Changed
+
+- **The repo progress bar uses the shared terminal probe.** `uta repo sync` and `uta repo refs` no longer carry a private file-mode check, so a character device such as `/dev/null` no longer receives carriage-return frames; output on a real terminal is unchanged.
+
 ### Fixed
 
 - **The resolved skills file names the command that writes it.** Its header pointed at a target that no longer exists, so a re-run of `uta skills` on an up-to-date workspace always showed a diff in `.agents/skills.resolved.toml` ([#17](https://github.com/azusachino/uta/issues/17)).
