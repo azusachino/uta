@@ -12,6 +12,7 @@ import (
 
 	"github.com/azusachino/uta/internal/cli"
 	"github.com/azusachino/uta/internal/sys"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/azusachino/uta/internal/workstation"
 	"github.com/spf13/cobra"
 )
@@ -169,6 +170,7 @@ func (s *syncer) syncEntries(entries []workstation.Repo, workers int) []syncRow 
 	if workers > len(entries) {
 		workers = len(entries)
 	}
+	bar := tui.NewProgress(s.git.env.Stderr)
 	var (
 		next      atomic.Int64
 		completed atomic.Int64
@@ -188,12 +190,12 @@ func (s *syncer) syncEntries(entries []workstation.Repo, workers int) []syncRow 
 				} else {
 					rows[i] = s.clone(entries[i])
 				}
-				progress(s.git.env.Stderr, int(completed.Add(1)), len(entries))
+				bar.Step(int(completed.Add(1)), len(entries))
 			}
 		}()
 	}
 	wg.Wait()
-	progressDone(s.git.env.Stderr)
+	bar.Done()
 	return rows
 }
 

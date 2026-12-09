@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/azusachino/uta/internal/cli"
+	"github.com/azusachino/uta/internal/tui"
 	"github.com/azusachino/uta/internal/workstation"
 	"github.com/spf13/cobra"
 )
@@ -165,6 +166,7 @@ func refreshAll(env *cli.Env, git gitRunner, root string, entries []workstation.
 		workers = len(entries)
 	}
 	refresher := &refSync{git: git, root: root}
+	bar := tui.NewProgress(env.Stderr)
 	var (
 		next      atomic.Int64
 		completed atomic.Int64
@@ -180,12 +182,12 @@ func refreshAll(env *cli.Env, git gitRunner, root string, entries []workstation.
 					return
 				}
 				rows[i] = refresher.refresh(entries[i], reset)
-				progress(env.Stderr, int(completed.Add(1)), len(entries))
+				bar.Step(int(completed.Add(1)), len(entries))
 			}
 		}()
 	}
 	wg.Wait()
-	progressDone(env.Stderr)
+	bar.Done()
 	return rows
 }
 

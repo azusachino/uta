@@ -4,22 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/azusachino/uta/internal/cli"
 	"github.com/azusachino/uta/internal/sys"
 	"github.com/azusachino/uta/internal/table"
-	"github.com/azusachino/uta/internal/tui"
 )
 
 // remoteProtocols is the transport allowlist every network git command carries,
 // so a git URL rewrite cannot select a transport the catalog refused.
 const remoteProtocols = "GIT_ALLOW_PROTOCOL=ssh:file"
-
-// progressWidth is the number of cells in the one-line progress bar.
-const progressWidth = 24
 
 // gitRunner runs git commands in one checkout through the injected Runner.
 //
@@ -140,26 +135,6 @@ func (g gitRunner) aheadBehind(dir string, ranges ...string) (behind, ahead stri
 		}
 	}
 	return "", "", false
-}
-
-// progress overwrites a single progress line on stderr, silent unless stderr is
-// a terminal: a redirected run must never gain carriage-return noise.
-func progress(w io.Writer, done, total int) {
-	if !tui.IsTerminal(w) {
-		return
-	}
-	file := w.(*os.File)
-	filled := progressWidth * done / total
-	bar := strings.Repeat("#", filled) + strings.Repeat("-", progressWidth-filled)
-	fmt.Fprintf(file, "\r[%s] %d/%d", bar, done, total)
-}
-
-// progressDone ends the progress line, again only on a terminal.
-func progressDone(w io.Writer) {
-	if !tui.IsTerminal(w) {
-		return
-	}
-	fmt.Fprint(w.(*os.File), "\n")
 }
 
 // writeTable prints the header, its dash underline and the rows, matching the
