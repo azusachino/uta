@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/azusachino/uta/internal/cli"
 )
 
@@ -54,8 +56,11 @@ func TestChromeIsPlainOnARedirectedStream(t *testing.T) {
 // Width is screen columns: a CJK label must not overflow the line it is fitted to.
 func TestFitCountsColumns(t *testing.T) {
 	got := Fit("看板看板看板看板", 5)
-	if width := len([]rune(got)); width > 3 {
-		t.Fatalf("Fit = %q (%d runes), want a cut at 5 columns", got, width)
+	if width := ansi.StringWidth(got); width > 5 {
+		t.Fatalf("Fit = %q, %d columns wide, want at most 5", got, width)
+	}
+	if got == "…" || got == "" {
+		t.Fatalf("Fit = %q, want the line cut rather than emptied", got)
 	}
 }
 
