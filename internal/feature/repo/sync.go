@@ -58,6 +58,7 @@ func syncCommand(env *cli.Env) *cobra.Command {
 		workersRaw string
 		rootFlag   bool
 		noRootFlag bool
+		pick       bool
 	)
 	cmd := &cobra.Command{
 		Use:   "sync [names ...]",
@@ -85,6 +86,15 @@ func syncCommand(env *cli.Env) *cobra.Command {
 			cat, root, err := catalog(env)
 			if err != nil {
 				return err
+			}
+			if pick {
+				// The picker decides the scope, so it also decides whether the
+				// workstation root joins the run: picking one entry is a scoped
+				// sync, exactly as naming it on the command line would be.
+				args, group, err = pickSelection(env, cat, args, group, "sync which entries?")
+				if err != nil {
+					return err
+				}
 			}
 
 			git, err := newGitRunner(c.Context(), env)
@@ -145,6 +155,7 @@ func syncCommand(env *cli.Env) *cobra.Command {
 	// directory as an entry name.
 	cmd.Flags().BoolVar(&rootFlag, "with-root", false, "pull the workstation root repository (default: true for a full sync)")
 	cmd.Flags().BoolVar(&noRootFlag, "no-root", false, "leave the workstation root repository alone")
+	cmd.Flags().BoolVar(&pick, "pick", false, "choose the entry or group from a picker (needs UTA_INTERACTIVE=1 and a terminal)")
 	return cmd
 }
 

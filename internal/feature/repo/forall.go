@@ -12,7 +12,10 @@ import (
 )
 
 func forallCommand(env *cli.Env) *cobra.Command {
-	var group string
+	var (
+		group string
+		pick  bool
+	)
 	cmd := &cobra.Command{
 		Use:   "forall [names ...] -- <command>",
 		Short: "Run one command inside each selected entry",
@@ -37,6 +40,12 @@ The command is whatever that repo already defines. Never reimplement it here.`,
 			cat, root, err := catalog(env)
 			if err != nil {
 				return err
+			}
+			if pick {
+				names, group, err = pickSelection(env, cat, names, group, "run in which entries?")
+				if err != nil {
+					return err
+				}
 			}
 			entries, err := selectEntries(cat, workstation.Selection{Names: names, Group: group})
 			if err != nil {
@@ -79,6 +88,7 @@ The command is whatever that repo already defines. Never reimplement it here.`,
 		},
 	}
 	cmd.Flags().StringVarP(&group, "group", "g", "", "a group from platform.toml")
+	cmd.Flags().BoolVar(&pick, "pick", false, "choose the entry or group from a picker (needs UTA_INTERACTIVE=1 and a terminal)")
 	return cmd
 }
 

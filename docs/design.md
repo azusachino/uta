@@ -63,7 +63,7 @@ Every command that waits on another machine carries a ceiling, because a stalled
 | `uta git` | non-destructive git verbs only: `status`, `push` (policy- and secret-gated) |
 | `uta pr` | `open`, `merge` (policy-gated, SHA-pinned, cross-review verdict) |
 | `uta runner` | `once`, `start`, `status`: the GitHub-labelled run loop |
-| `uta repo` | `ls`, `status`, `sync`, `forall`, `context`, `worktrees`, `refs` |
+| `uta repo` | `ls`, `status`, `sync`, `forall`, `context` (`--pick` on the selectors), `worktrees`, `refs` |
 | `uta kb` | `check`, `fix`, `sync-indexes`, `index`, `style` |
 | `uta skills` | skill sync: pins from `platform.toml`, owners from `uta.toml` |
 | `uta toolchain` | toolchain pin checks |
