@@ -2,6 +2,12 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## Unreleased
+
+### Added
+
+- **A folder-trust dialog nobody answered is reported, not waited on.** `claude` and `agy` open a folder-trust dialog before they report any status. `uta loop dispatch` still accepts it on a recorded lane, and now watches the first screen of any agent it starts; if the window ends with the dialog on screen, it prints the started line, then `loop:trust-dialog <block-id>: <cli> asks to trust <cwd>` on stderr, and exits `3` with the block kept open. `uta loop wait` returns the same message at once for a watched block that has no status yet and shows the dialog, instead of waiting out `--timeout` on it. The new machine code and exit use are recorded in [decision 0007](docs/decisions/0007-trust-dialog-stop.md).
+
 ## 0.4.0 — 2026-12-09
 
 ### Changed

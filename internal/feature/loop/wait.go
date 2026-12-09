@@ -31,6 +31,27 @@ func pausedOnBackgroundTask(ctx context.Context, client *rex.Client, block strin
 	return looppkg.PausedOnBackgroundTask(screen)
 }
 
+// trustBlocked finds a watched block that has no program status yet but shows an agent's
+// folder-trust dialog. Such a block sits on the dialog and reports nothing, so wait returns
+// its message instead of waiting on it.
+func trustBlocked(ctx context.Context, client *rex.Client, terminals []looppkg.Terminal, watched map[string]bool) (string, bool) {
+	for _, t := range terminals {
+		if !watched[t.Address] || (t.Status != nil && t.Status.State != "") {
+			continue
+		}
+		screen, err := client.Capture(ctx, t.Address)
+		if err != nil {
+			continue
+		}
+		for _, cliBin := range []string{"claude", "agy"} {
+			if looppkg.IsFolderTrustDialog(cliBin, screen) {
+				return trustDialogLine(t.Address, cliBin, t.Cwd), true
+			}
+		}
+	}
+	return "", false
+}
+
 type idleExpiry struct {
 	block  string
 	seq    int
@@ -121,11 +142,13 @@ func waitCommand(env *cli.Env) *cobra.Command {
 				return finish(cli.ExitFail, "rex events ended")
 			}
 
+			var listed []looppkg.Terminal
 			snapshotWatched := func() (map[string]string, map[string]bool, error) {
 				terminals, err := rexTerminals(waitCtx, env, client, runSlug)
 				if err != nil {
 					return nil, nil, err
 				}
+				listed = terminals
 				names := make(map[string]string)
 				watched := make(map[string]bool)
 				for _, t := range terminals {
@@ -146,6 +169,9 @@ func waitCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				stopStream()
 				return err
+			}
+			if line, ok := trustBlocked(waitCtx, client, listed, watched); ok {
+				return finish(cli.ExitStop, line)
 			}
 			if len(watched) == 0 {
 				stallTimer := time.NewTimer(idleGrace)
