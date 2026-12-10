@@ -3,8 +3,7 @@ package loop
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -43,35 +42,71 @@ func Holder(path string) *Held {
 	return nil
 }
 
-// Acquire takes the heavy lock at path for held, or reports the live holder that
-// already owns it. The create is exclusive, so two callers racing for a free lock
-// cannot both win: the check and the write are the same system call. A stale file
-// from a dead process is cleared and the create retried once.
-func Acquire(path string, held Held) (holder *Held, err error) {
+// Acquire takes the heavy lock at path for held and returns the call that
+// releases it. The lock is a kernel write lock on the file, so a second caller
+// cannot win the same gap and a process that dies releases it: no empty-file
+// window, and no stale lock to parse or clear. When another live process holds
+// it, holder reports what it recorded and release is a no-op.
+func Acquire(path string, held Held) (release func(), holder *Held, err error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, nil, err
+	}
+	noop := func() { _ = file.Close() }
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			_ = file.Close()
+			return nil, nil, err
+		}
+		// The lock is held: say so even when the holder has not written its
+		// payload yet, because "no payload" must never read as "free".
+		current := readHeld(file)
+		if current == nil {
+			current = &Held{Command: "unknown holder (its payload is not written yet)"}
+		}
+		return noop, current, nil
+	}
+
+	// The lock is ours: the file may still carry a previous holder's payload.
+	if err := writeHeld(file, held); err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	release = func() {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = file.Close()
+	}
+	return release, nil, nil
+}
+
+// readHeld decodes the payload of an already-open lock file, or nil when it holds
+// nothing this process can report.
+func readHeld(file *os.File) *Held {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	var held Held
+	if err := json.NewDecoder(file).Decode(&held); err != nil || held.PID <= 0 {
+		return nil
+	}
+	return &held
+}
+
+// writeHeld replaces the file's contents with held, so a lock file always says
+// who holds it.
+func writeHeld(file *os.File, held Held) error {
 	payload, err := json.Marshal(held)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err == nil {
-			_, writeErr := file.Write(payload)
-			closeErr := file.Close()
-			if writeErr != nil || closeErr != nil {
-				_ = os.Remove(path)
-				return nil, errors.Join(writeErr, closeErr)
-			}
-			return nil, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		if current := Holder(path); current != nil {
-			return current, nil
-		}
-		// Holder removed a stale file; one more attempt.
+	if err := file.Truncate(0); err != nil {
+		return err
 	}
-	return nil, fmt.Errorf("heavy lock %s is taken but no holder reports", path)
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err = file.Write(payload)
+	return err
 }
 
 // DetectHost returns "rex" when REX_BLOCK is set in env, or "" otherwise.

@@ -37,7 +37,7 @@ func heavyCommand(env *cli.Env) *cobra.Command {
 			}
 			// One exclusive create decides the race: a check followed by a write
 			// lets two callers both see a free lock and both run.
-			current, err := looppkg.Acquire(lockPath, looppkg.Held{
+			unlock, current, err := looppkg.Acquire(lockPath, looppkg.Held{
 				PID:     os.Getpid(),
 				Since:   env.Clock().UnixMilli(),
 				Command: strings.Join(args, " "),
@@ -45,13 +45,13 @@ func heavyCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return &cli.ExitError{Code: cli.ExitFail, Err: err}
 			}
+			defer unlock()
 			if current != nil {
 				sinceISO := time.UnixMilli(current.Since).UTC().Format("2006-01-02T15:04:05.000Z")
 				fmt.Fprintf(env.Stderr, "heavy is held by pid %d since %s: %s\n", current.PID, sinceISO, current.Command)
 				return &cli.ExitError{Code: cli.ExitStop}
 			}
-			release := func() { _ = os.Remove(lockPath) }
-			defer release()
+			release := unlock
 
 			sigCh := make(chan os.Signal, 2)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)

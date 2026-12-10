@@ -1,11 +1,16 @@
 package loop_test
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"sync"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/azusachino/uta/internal/loop"
 )
@@ -33,57 +38,112 @@ func TestHeavyLock(t *testing.T) {
 			t.Fatalf("expected nil for dead pid, got %+v", got)
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("expected stale lock file to be removed, stat err=%v", err)
+			t.Fatalf("expected the dead holder's payload to be removed, stat err=%v", err)
 		}
 	})
 
-	// Two callers racing for a free lock must not both get it: the create is the
-	// check, so exactly one Acquire reports a free lock.
-	t.Run("a racing acquire has exactly one winner", func(t *testing.T) {
+	// Two callers racing for a free lock must not both get it: the kernel lock is
+	// On Darwin a lock taken by one process is not refused to another fd in the
+	// same process, so exclusion is proved with a second process, which is how
+	// `uta loop heavy` actually runs.
+	t.Run("another process is refused with its holder", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "heavy.lock")
-		const callers = 8
-		var (
-			wg      sync.WaitGroup
-			mu      sync.Mutex
-			winners int
-		)
-		for i := 0; i < callers; i++ {
-			wg.Add(1)
-			go func(pid int) {
-				defer wg.Done()
-				holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: int64(pid), Command: "make check"})
-				if err != nil {
-					t.Errorf("acquire: %v", err)
-					return
-				}
-				if holder == nil {
-					mu.Lock()
-					winners++
-					mu.Unlock()
-				}
-			}(i)
+		cmd := exec.Command(os.Args[0], "-test.run=TestHeavyLockHolderProcess")
+		cmd.Env = append(os.Environ(), "HEAVY_LOCK_HOLDER=1", "HEAVY_LOCK_PATH="+path)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-		wg.Wait()
-		if winners != 1 {
-			t.Fatalf("winners = %d, want exactly one", winners)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}()
+		if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
+			t.Fatalf("helper said %q (%v), want it to hold the lock", line, err)
+		}
+
+		release, holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "second"})
+		if err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		defer release()
+		if holder == nil || holder.Command != "make check" {
+			t.Fatalf("holder = %+v, want the other process's payload", holder)
 		}
 	})
 
-	// A stale file from a dead process is cleared and the lock taken, not refused.
-	t.Run("a stale lock is cleared and taken", func(t *testing.T) {
+	// A holder that has locked the file but not yet written its payload must still
+	// refuse the next caller: an empty payload is not a free lock.
+	t.Run("a holder without a payload still excludes", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "heavy.lock")
+		cmd := exec.Command(os.Args[0], "-test.run=TestHeavyLockHolderProcess")
+		cmd.Env = append(os.Environ(), "HEAVY_LOCK_HOLDER=1", "HEAVY_LOCK_EMPTY=1", "HEAVY_LOCK_PATH="+path)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}()
+		if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
+			t.Fatalf("helper said %q (%v), want it to hold the lock", line, err)
+		}
+
+		release, holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "second"})
+		if err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		defer release()
+		if holder == nil {
+			t.Fatal("holder = nil, want the lock reported as taken")
+		}
+	})
+
+	// A file left behind by a dead process is not a lock: the kernel released it
+	// when that process died, so the next caller takes it and the payload is
+	// replaced.
+	t.Run("a file left by a dead process is taken over", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "heavy.lock")
 		dead, _ := json.Marshal(loop.Held{PID: 999999, Since: 1, Command: "gone"})
 		if err := os.WriteFile(path, dead, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "make check"})
+		release, holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "make check"})
 		if err != nil || holder != nil {
-			t.Fatalf("acquire = (%+v, %v), want the cleared lock taken", holder, err)
+			t.Fatalf("acquire = (%+v, %v), want the lock taken", holder, err)
 		}
+		defer release()
 		got := loop.Holder(path)
 		if got == nil || got.PID != os.Getpid() {
 			t.Fatalf("holder = %+v, want this process", got)
 		}
+	})
+
+	// A second caller is refused with the payload of the holder, and never lands
+	// in a gap between creating the file and writing it.
+	t.Run("a second caller is refused with the holder", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "heavy.lock")
+		release, _, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 1700000000000, Command: "make check"})
+		if err != nil {
+			t.Fatalf("first acquire: %v", err)
+		}
+		defer release()
+
+		second, holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "other"})
+		if err != nil {
+			t.Fatalf("second acquire: %v", err)
+		}
+		if holder == nil || holder.Command != "make check" {
+			t.Fatalf("holder = %+v, want the first caller's payload", holder)
+		}
+		second() // a refused acquire releases nothing but its own handle
 	})
 
 	// TS: autoloop-lead.test.ts :: "lives under the machine state dir, not the repository"
@@ -92,4 +152,33 @@ func TestHeavyLock(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
+}
+
+// TestHeavyLockHolderProcess holds the lock for another test and says so. It runs
+// only as a child process: on Darwin an in-process second acquire is not refused,
+// so exclusion needs two processes to be observable.
+func TestHeavyLockHolderProcess(t *testing.T) {
+	if os.Getenv("HEAVY_LOCK_HOLDER") != "1" {
+		t.Skip("helper process only")
+	}
+	path := os.Getenv("HEAVY_LOCK_PATH")
+	if os.Getenv("HEAVY_LOCK_EMPTY") == "1" {
+		// Lock without writing a payload: the state a caller racing a holder's
+		// first write sees.
+		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatalf("helper flock: %v", err)
+		}
+		fmt.Println("locked")
+		time.Sleep(30 * time.Second)
+		return
+	}
+	if _, holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 1700000000000, Command: "make check"}); err != nil || holder != nil {
+		t.Fatalf("helper acquire = (%v, %+v), want the lock taken", err, holder)
+	}
+	fmt.Println("locked")
+	time.Sleep(30 * time.Second) // the parent kills this process when it is done
 }

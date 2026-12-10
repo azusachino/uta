@@ -243,3 +243,22 @@ func TestStyleChangedSkipsInstalledSkills(t *testing.T) {
 		t.Fatalf("installed skill was rewritten: %q (%v)", raw, err)
 	}
 }
+
+// A catalog that will not parse must fail the gate: silently treating it as "no
+// local skills" would uncheck exactly the files the flag is meant to protect.
+func TestStyleChangedFailsOnAMalformedCatalog(t *testing.T) {
+	root := kbFixture(t)
+	writeFixtureFile(t, filepath.Join(root, "platform.toml"), "[skills\nlocal = [")
+	writeFixtureFile(t, filepath.Join(root, ".agents", "skills", "mine", "SKILL.md"), "The skill explains\none thing.\n")
+
+	fake := &sys.FakeRunner{Handler: func(context.Context, sys.Cmd) (sys.Result, error) {
+		return sys.Result{Stdout: " M .agents/skills/mine/SKILL.md\n"}, nil
+	}}
+	code, stdout, stderr := runKB(t, &cli.Env{RootDir: root, Runner: fake}, "style", "--changed")
+	if code != cli.ExitFail {
+		t.Fatalf("exit = %d, want %d (stdout %q)", code, cli.ExitFail, stdout)
+	}
+	if !strings.Contains(stderr, "platform.toml") {
+		t.Fatalf("stderr = %q, want the catalog named", stderr)
+	}
+}

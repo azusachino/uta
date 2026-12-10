@@ -146,7 +146,10 @@ func LaunchArgv(command, message string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if variadic := trailingVariadic(words); variadic != "" {
+	// Only a CLI that takes no first-message flag is at risk: agy and pi put a
+	// flag (and for agy a value) between the list and the prompt, which ends the
+	// list themselves.
+	if variadic := trailingVariadic(words); variadic != "" && len(flag) == 0 {
 		return nil, fmt.Errorf("template command ends in %s, whose values would swallow the prompt; end it with a fixed flag instead (for example --model)", variadic)
 	}
 	if shell == "" {
@@ -172,9 +175,14 @@ func LaunchArgv(command, message string) ([]string, error) {
 // knownVariadicFlags are options that take a list, so a prompt appended straight
 // after their values becomes another value instead of the first message.
 var knownVariadicFlags = map[string]bool{
-	"--allowedTools":    true,
-	"--disallowedTools": true,
-	"--add-dir":         true,
+	"--allowedTools":     true,
+	"--disallowedTools":  true,
+	"--allowed-tools":    true,
+	"--disallowed-tools": true,
+	"--tools":            true,
+	"--mcp-config":       true,
+	"--betas":            true,
+	"--add-dir":          true,
 }
 
 // trailingVariadic reports the list flag whose values would swallow the prompt: the
@@ -199,7 +207,7 @@ func FamilyForBin(bin string) string {
 	case "claude":
 		return "anthropic"
 	case "agy":
-		return "google"
+		return "" // also serves other vendors' models, so the model decides
 	case "pi":
 		return "" // a router: the model decides, not the binary
 	default:

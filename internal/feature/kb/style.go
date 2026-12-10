@@ -2,7 +2,9 @@ package kb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -227,7 +229,11 @@ func changedMarkdown(env *cli.Env, root string) ([]string, error) {
 			continue
 		}
 		abs := filepath.Join(root, path)
-		if ownedSkillFile(root, abs) {
+		owned, err := ownedSkillFile(root, abs)
+		if err != nil {
+			return nil, err
+		}
+		if owned {
 			continue
 		}
 		if info, err := os.Stat(abs); err == nil && !info.IsDir() {
@@ -292,32 +298,42 @@ func runStyle(env *cli.Env, fix, changed bool, paths []string) error {
 // .agents/skills/ that platform.toml does not list as local. Its prose belongs to
 // the upstream repository and `uta skills` overwrites any local edit, so a style
 // gate must not report or fix it.
-func ownedSkillFile(root, path string) bool {
+func ownedSkillFile(root, path string) (bool, error) {
 	skillsDir := filepath.Join(root, ".agents", "skills")
 	rel, err := filepath.Rel(skillsDir, path)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		return false
+		return false, nil
 	}
 	name := strings.SplitN(rel, string(filepath.Separator), 2)[0]
 	if name == "" || name == rel {
-		return false // the directory itself, not a file inside a skill
+		return false, nil // the directory itself, not a file inside a skill
 	}
-	return !localSkill(root, name)
+	local, err := localSkill(root, name)
+	if err != nil {
+		return false, err
+	}
+	return !local, nil
 }
 
 // localSkill reports whether platform.toml lists name in [skills] local.
-func localSkill(root, name string) bool {
+func localSkill(root, name string) (bool, error) {
 	var raw struct {
 		Skills struct {
 			Local []string `toml:"local"`
 		} `toml:"skills"`
 	}
-	if _, err := toml.DecodeFile(filepath.Join(root, "platform.toml"), &raw); err != nil {
-		// No catalog or no table: nothing is declared local, so every installed
-		// skill is upstream's.
-		return false
+	path := filepath.Join(root, "platform.toml")
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		// No catalog: nothing is declared local, so every installed skill is
+		// upstream's.
+		return false, nil
 	}
-	return slices.Contains(raw.Skills.Local, name)
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		// A catalog that will not parse must not silently uncheck every local
+		// skill: that is exactly when a gate should fail loudly.
+		return false, &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("read %s: %w", path, err)}
+	}
+	return slices.Contains(raw.Skills.Local, name), nil
 }
 
 // styleTargets resolves the files to check: the given paths, or docs/ by default.
