@@ -129,14 +129,22 @@ func TestBoardAndDispatchCLI(t *testing.T) {
 	t.Run("dispatch prints started line and appends block record", func(t *testing.T) {
 		t.Setenv("REX_BLOCK", "lead")
 		ws := makeFakeWorkstation(t)
-		writeRoleFixture(t, ws, "writer", "agy --mode auto --model gemini-4-hydrogen-medium", "Write.")
-		fake := &sys.FakeRunner{}
-		fake.Add(sys.Stub{
-			Match:  func(c sys.Cmd) bool { return c.Name == "rex" && len(c.Args) > 0 && c.Args[0] == "run" },
-			Result: sys.Result{Stdout: `{"block_ids":["block:1"]}`},
-		})
-		fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "ls", "--json"), Result: sys.Result{Stdout: `{"blocks":[]}`}})
-		fake.Add(sys.Stub{Match: sys.OnCommand("rex", "window", "ls", "--json"), Result: sys.Result{Stdout: `{"windows":[]}`}})
+		writeRoleFixture(t, ws, "writer", "agy --mode auto --model gemini-4-hydrogen-medium", "Work in <workstation>.")
+		var runArgs []string
+		fake := &sys.FakeRunner{Handler: func(_ context.Context, cmd sys.Cmd) (sys.Result, error) {
+			if cmd.Name == "rex" && len(cmd.Args) > 0 {
+				switch cmd.Args[0] {
+				case "run":
+					runArgs = slices.Clone(cmd.Args)
+					return sys.Result{Stdout: `{"block_ids":["block:1"]}`}, nil
+				case "block":
+					return sys.Result{Stdout: `{"blocks":[]}`}, nil
+				case "window":
+					return sys.Result{Stdout: `{"windows":[]}`}, nil
+				}
+			}
+			return sys.Result{}, nil
+		}}
 
 		code, stdout, stderr := runLoopCmd(&cli.Env{
 			Runner:  fake,
@@ -149,6 +157,18 @@ func TestBoardAndDispatchCLI(t *testing.T) {
 		blocks, ok := looppkg.ReadBlocks(ws, "r-disp")
 		if !ok || len(blocks) != 1 || blocks[0].ID != "block:1" || blocks[0].Label != "r-disp-w1" || blocks[0].Role != "writer" || blocks[0].Model != "gemini-4-hydrogen-medium" {
 			t.Fatalf("blocks = %+v, ok=%v", blocks, ok)
+		}
+
+		// The launched command carries the expanded body, not the template's
+		// placeholders: without this, dropping ExpandRole would go unnoticed.
+		joined := strings.Join(runArgs, " ")
+		for _, want := range []string{"Work in " + ws + ".", "implement slice", "-i"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("rex run argv = %q, want %q", joined, want)
+			}
+		}
+		if strings.Contains(joined, "<workstation>") {
+			t.Fatalf("rex run argv = %q, want the placeholder expanded", joined)
 		}
 	})
 }

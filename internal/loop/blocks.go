@@ -37,6 +37,10 @@ var (
 type ReceiptPointer struct {
 	Path    string
 	Missing bool
+	// Unresolved marks a relative pointer whose pane directory is unknown. It is
+	// never resolved against the caller's own directory: that reads a same-named
+	// file from the wrong checkout.
+	Unresolved bool
 }
 
 func splitLines(s string) []string {
@@ -112,13 +116,22 @@ func ResolveReceipt(screen, cwd string, exists func(string) bool) *ReceiptPointe
 		} else if raw == "~" && home != "" {
 			expanded = home
 		}
-		if filepath.IsAbs(expanded) {
+		switch {
+		case filepath.IsAbs(expanded):
 			candidates[i] = filepath.Clean(expanded)
-		} else {
+		case cwd == "":
+			candidates[i] = expanded
+		default:
 			candidates[i] = filepath.Join(cwd, expanded)
 		}
 	}
+	unresolved := cwd == ""
 	for _, cand := range candidates {
+		if !filepath.IsAbs(cand) {
+			// A relative candidate with no pane directory decides nothing, not even
+			// whether the file exists: the stat would run in the lead's checkout.
+			return &ReceiptPointer{Path: cand, Missing: true, Unresolved: unresolved}
+		}
 		if exists(cand) {
 			return &ReceiptPointer{Path: cand, Missing: false}
 		}

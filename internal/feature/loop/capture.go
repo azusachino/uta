@@ -39,8 +39,12 @@ func captureCommand(env *cli.Env) *cobra.Command {
 				return mustRex(env, err)
 			}
 
-			cwd, agent := terminalInfo(ctx, client, target)
+			cwd, agent, _ := terminalInfo(ctx, client, target)
 			pointer := looppkg.ResolveReceipt(text, cwd, isRegularFile)
+			if pointer != nil && pointer.Unresolved {
+				fmt.Fprintf(env.Stderr, "capture:cwd-unknown: %s is relative and the cwd of %s could not be read; `uta loop read %s` shows the screen, and an absolute pointer resolves without it\n", pointer.Path, target, target)
+				return &cli.ExitError{Code: cli.ExitFail}
+			}
 			if pointer != nil && pointer.Missing {
 				if _, statErr := os.Stat(pointer.Path); statErr == nil {
 					fmt.Fprintf(env.Stderr, "capture:pointer-not-file: %s is not a regular file (the pointer on %s's screen may be line-wrapped); `uta loop read %s` shows what is there\n", pointer.Path, target, target)

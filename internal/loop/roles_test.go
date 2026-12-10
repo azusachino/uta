@@ -232,3 +232,53 @@ func extractPrimaryModel(modelsMD, role string) string {
 	}
 	return ""
 }
+
+// A prompt appended after a list flag's values becomes another value, so a
+// template that ends that way is refused instead of silently changing the prompt.
+func TestLaunchArgvRefusesATrailingListFlag(t *testing.T) {
+	_, err := loop.LaunchArgv("claude --permission-mode auto --disallowedTools Edit,Write", "Read this.")
+	if err == nil || !strings.Contains(err.Error(), "--disallowedTools") {
+		t.Fatalf("err = %v, want the list flag named", err)
+	}
+
+	// Claude's aliases and other list flags are the same hazard.
+	for _, flag := range []string{"--allowed-tools", "--mcp-config", "--betas"} {
+		if _, err := loop.LaunchArgv("claude --model opus "+flag+" a,b", "Read this."); err == nil {
+			t.Fatalf("%s: err = nil, want the template refused", flag)
+		}
+	}
+	// A fixed flag after the list keeps the prompt as the message.
+	if _, err := loop.LaunchArgv("claude --disallowedTools Edit,Write --model opus", "Read this."); err != nil {
+		t.Fatalf("err = %v, want the template accepted", err)
+	}
+}
+
+// --model swaps a value, not a CLI: a model from another family is refused with
+// the reason, rather than failing later inside a rex block.
+func TestWithModelRefusesAnotherFamily(t *testing.T) {
+	_, err := loop.WithModel("claude --permission-mode auto --model opus", "gpt-5")
+	if err == nil || !strings.Contains(err.Error(), "does not switch") {
+		t.Fatalf("err = %v, want the family refusal", err)
+	}
+	got, err := loop.WithModel("claude --permission-mode auto --model opus", "claude-sonnet-4-5")
+	if err != nil {
+		t.Fatalf("err = %v, want the same-family model accepted", err)
+	}
+	if !strings.Contains(got, "claude-sonnet-4-5") {
+		t.Fatalf("command = %q, want the model replaced", got)
+	}
+	// pi and agy route to several vendors, so any model is their own business.
+	if _, err := loop.WithModel("pi --mode json --model x", "gpt-5"); err != nil {
+		t.Fatalf("err = %v, want pi left alone", err)
+	}
+	if _, err := loop.WithModel("agy --mode auto --model gemini-4", "claude-sonnet-4-5"); err != nil {
+		t.Fatalf("err = %v, want agy left alone", err)
+	}
+
+	// A CLI whose first-message flag ends the list is not refused either.
+	for _, command := range []string{"pi --mode json --tools read", "agy --mode auto --add-dir /ws"} {
+		if _, err := loop.LaunchArgv(command, "Read this."); err != nil {
+			t.Fatalf("%s: err = %v, want the template accepted", command, err)
+		}
+	}
+}

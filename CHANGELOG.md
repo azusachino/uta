@@ -2,6 +2,19 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## Unreleased
+
+### Fixed
+
+- **The heavy lock is a kernel lock, taken before the payload is written** ([#10](https://github.com/azusachino/uta/issues/10)). `uta loop heavy` created the lock by checking and then writing, so two callers could both see a free lock and both run their command, and a second caller could read the file while it was still empty and treat that as free. The lock is now a non-blocking kernel write lock on the file, taken before anything is written, so a dead process leaves no lock to parse or clear and an empty payload still excludes; a holder that never wrote a payload is reported as `unknown holder` rather than as free. The payload is replaced only while the lock is held, release is idempotent so a second unlock cannot hit a reused file descriptor, and exclusion is proved with a second process, which is how the command runs.
+- **A dispatch the template cannot run is refused** ([#3](https://github.com/azusachino/uta/issues/3), [#6](https://github.com/azusachino/uta/issues/6)). `--model` swaps a value, not a CLI, so a model from another family is refused with the reason instead of failing later inside a rex block (`claude` is the only CLI with a fixed family; `agy` and `pi` route to several vendors, so they are left alone). A `claude` template whose command ends in a list option (`--allowedTools`/`--disallowedTools` and their kebab-case aliases, `--tools`, `--mcp-config`, `--betas`, `--add-dir`) is refused, because the prompt appended after its values becomes another value; `agy` and `pi` are unaffected, their first-message flag ends the list itself.
+- **A relative receipt pointer no longer resolves in the lead's checkout** ([#8](https://github.com/azusachino/uta/issues/8)). When the pane's directory cannot be read, `uta loop capture` reports `capture:cwd-unknown` and exits `1` instead of reading a same-named file from the caller's own directory; an absolute pointer still resolves without it.
+- **`uta kb style --changed` leaves an installed skill's prose to its upstream** ([#18](https://github.com/azusachino/uta/issues/18)). Files under `.agents/skills/<name>/` are skipped for every skill `platform.toml` does not list in `[skills] local`, so a refresh of an upstream skill no longer fails the changed-only gate, and `--fix` cannot rewrite the next refresh away. Local skills are still checked.
+
+### Changed
+
+- **The dispatch test pins the launched argv** ([#11](https://github.com/azusachino/uta/issues/11)). It asserts the expanded role body, the task and the first-message flag are in the command rex starts, so dropping the expansion or the separator now fails the test.
+
 ## 0.5.1 — 2026-12-10
 
 ### Changed

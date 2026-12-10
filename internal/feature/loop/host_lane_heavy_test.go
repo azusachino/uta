@@ -1,7 +1,6 @@
 package loop_test
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,10 +124,13 @@ func TestHeavyCommand(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		payload, _ := json.Marshal(loop.Held{PID: os.Getpid(), Since: 1700000000000, Command: "make check"})
-		if err := os.WriteFile(lockPath, payload, 0o644); err != nil {
-			t.Fatal(err)
+		// The lock is a kernel lock, so the test holds it the same way a running
+		// holder does: a payload on disk alone proves nothing.
+		release, holder, err := loop.Acquire(lockPath, loop.Held{PID: os.Getpid(), Since: 1700000000000, Command: "make check"})
+		if err != nil || holder != nil {
+			t.Fatalf("acquire = (%v, %+v), want the lock taken", err, holder)
 		}
+		defer release()
 
 		code, _, stderr := runLoopCmd(&cli.Env{}, "heavy", "--", "echo", "hi")
 		if code != cli.ExitStop || !strings.Contains(stderr, "heavy is held by pid") {
@@ -151,9 +153,13 @@ func TestHeavyCommand(t *testing.T) {
 		if code != 0 || stdout != "ok\n" || stderr != "" {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
-		if _, err := os.Stat(loop.LockPath(home)); !os.IsNotExist(err) {
-			t.Fatalf("expected lock to be released, stat err=%v", err)
+		// Released means the next caller gets in, not that the file is gone: the
+		// file stays, and its lock does not.
+		again, holder, err := loop.Acquire(loop.LockPath(home), loop.Held{PID: os.Getpid()})
+		if err != nil || holder != nil {
+			t.Fatalf("second acquire = (%v, %+v), want the released lock taken", err, holder)
 		}
+		again()
 	})
 }
 

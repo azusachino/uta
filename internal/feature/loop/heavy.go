@@ -1,7 +1,6 @@
 package loop
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,13 +35,9 @@ func heavyCommand(env *cli.Env) *cobra.Command {
 			if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 				return &cli.ExitError{Code: cli.ExitFail, Err: err}
 			}
-			if current := looppkg.Holder(lockPath); current != nil {
-				sinceISO := time.UnixMilli(current.Since).UTC().Format("2006-01-02T15:04:05.000Z")
-				fmt.Fprintf(env.Stderr, "heavy is held by pid %d since %s: %s\n", current.PID, sinceISO, current.Command)
-				return &cli.ExitError{Code: cli.ExitStop}
-			}
-
-			payload, err := json.Marshal(looppkg.Held{
+			// One exclusive create decides the race: a check followed by a write
+			// lets two callers both see a free lock and both run.
+			unlock, current, err := looppkg.Acquire(lockPath, looppkg.Held{
 				PID:     os.Getpid(),
 				Since:   env.Clock().UnixMilli(),
 				Command: strings.Join(args, " "),
@@ -50,11 +45,13 @@ func heavyCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return &cli.ExitError{Code: cli.ExitFail, Err: err}
 			}
-			if err := os.WriteFile(lockPath, payload, 0o644); err != nil {
-				return &cli.ExitError{Code: cli.ExitFail, Err: err}
+			defer unlock()
+			if current != nil {
+				sinceISO := time.UnixMilli(current.Since).UTC().Format("2006-01-02T15:04:05.000Z")
+				fmt.Fprintf(env.Stderr, "heavy is held by pid %d since %s: %s\n", current.PID, sinceISO, current.Command)
+				return &cli.ExitError{Code: cli.ExitStop}
 			}
-			release := func() { _ = os.Remove(lockPath) }
-			defer release()
+			release := unlock
 
 			sigCh := make(chan os.Signal, 2)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
