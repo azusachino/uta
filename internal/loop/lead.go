@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 )
 
@@ -23,7 +24,10 @@ func LockPath(home string) string {
 	return filepath.Join(home, ".local", "state", "uta", "heavy.lock")
 }
 
-// Holder returns the live heavy lock holder, or nil if free or stale (removing stale lock files).
+// Holder reports the payload of a lock file whose process is still alive, or nil
+// when the file is missing, empty, or left by a dead process. It never deletes the
+// file: the lock is a kernel lock on that file, so unlinking it here could remove a
+// lock another caller has just taken. Acquire decides who holds the lock.
 func Holder(path string) *Held {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -31,15 +35,12 @@ func Holder(path string) *Held {
 	}
 	var held Held
 	if err := json.Unmarshal(data, &held); err != nil || held.PID <= 0 {
-		_ = os.Remove(path)
 		return nil
 	}
-	err = syscall.Kill(held.PID, 0)
-	if err == nil || errors.Is(err, syscall.EPERM) {
-		return &held
+	if err := syscall.Kill(held.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+		return nil
 	}
-	_ = os.Remove(path)
-	return nil
+	return &held
 }
 
 // Acquire takes the heavy lock at path for held and returns the call that
@@ -72,9 +73,14 @@ func Acquire(path string, held Held) (release func(), holder *Held, err error) {
 		_ = file.Close()
 		return nil, nil, err
 	}
+	// Releasing twice must not unlock a file descriptor the process has since
+	// reused, so the first caller's release is the only one.
+	var once sync.Once
 	release = func() {
-		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-		_ = file.Close()
+		once.Do(func() {
+			_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+			_ = file.Close()
+		})
 	}
 	return release, nil, nil
 }

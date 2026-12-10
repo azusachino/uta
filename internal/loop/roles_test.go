@@ -241,6 +241,12 @@ func TestLaunchArgvRefusesATrailingListFlag(t *testing.T) {
 		t.Fatalf("err = %v, want the list flag named", err)
 	}
 
+	// Claude's aliases and other list flags are the same hazard.
+	for _, flag := range []string{"--allowed-tools", "--mcp-config", "--betas"} {
+		if _, err := loop.LaunchArgv("claude --model opus "+flag+" a,b", "Read this."); err == nil {
+			t.Fatalf("%s: err = nil, want the template refused", flag)
+		}
+	}
 	// A fixed flag after the list keeps the prompt as the message.
 	if _, err := loop.LaunchArgv("claude --disallowedTools Edit,Write --model opus", "Read this."); err != nil {
 		t.Fatalf("err = %v, want the template accepted", err)
@@ -261,8 +267,18 @@ func TestWithModelRefusesAnotherFamily(t *testing.T) {
 	if !strings.Contains(got, "claude-sonnet-4-5") {
 		t.Fatalf("command = %q, want the model replaced", got)
 	}
-	// pi is a router, so any model is its own business.
+	// pi and agy route to several vendors, so any model is their own business.
 	if _, err := loop.WithModel("pi --mode json --model x", "gpt-5"); err != nil {
 		t.Fatalf("err = %v, want pi left alone", err)
+	}
+	if _, err := loop.WithModel("agy --mode auto --model gemini-4", "claude-sonnet-4-5"); err != nil {
+		t.Fatalf("err = %v, want agy left alone", err)
+	}
+
+	// A CLI whose first-message flag ends the list is not refused either.
+	for _, command := range []string{"pi --mode json --tools read", "agy --mode auto --add-dir /ws"} {
+		if _, err := loop.LaunchArgv(command, "Read this."); err != nil {
+			t.Fatalf("%s: err = %v, want the template accepted", command, err)
+		}
 	}
 }

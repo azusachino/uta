@@ -37,15 +37,17 @@ func TestHeavyLock(t *testing.T) {
 		if got := loop.Holder(path); got != nil {
 			t.Fatalf("expected nil for dead pid, got %+v", got)
 		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("expected the dead holder's payload to be removed, stat err=%v", err)
+		// The file stays: the lock is the kernel lock on it, and unlinking it here
+		// could remove a lock another caller just took.
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the lock file must stay, stat err=%v", err)
 		}
 	})
 
 	// Two callers racing for a free lock must not both get it: the kernel lock is
-	// On Darwin a lock taken by one process is not refused to another fd in the
-	// same process, so exclusion is proved with a second process, which is how
-	// `uta loop heavy` actually runs.
+	// Exclusion is proved with a second process, which is how `uta loop heavy`
+	// actually runs; a same-process re-lock is refused too, but the payload a real
+	// holder leaves is what a refused caller reports, and that needs a process.
 	t.Run("another process is refused with its holder", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "heavy.lock")
 		cmd := exec.Command(os.Args[0], "-test.run=TestHeavyLockHolderProcess")
@@ -155,8 +157,8 @@ func TestHeavyLock(t *testing.T) {
 }
 
 // TestHeavyLockHolderProcess holds the lock for another test and says so. It runs
-// only as a child process: on Darwin an in-process second acquire is not refused,
-// so exclusion needs two processes to be observable.
+// only as a child process, because what a refused caller reports is the payload a
+// live holder wrote, and that takes a second process.
 func TestHeavyLockHolderProcess(t *testing.T) {
 	if os.Getenv("HEAVY_LOCK_HOLDER") != "1" {
 		t.Skip("helper process only")
