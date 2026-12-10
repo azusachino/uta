@@ -203,7 +203,9 @@ func agentFromProcess(proc rex.Process) string {
 	return ""
 }
 
-func terminalInfo(ctx context.Context, client *rex.Client, target string) (cwd, agent string) {
+// terminalInfo reports the pane's directory and agent. known is false when the
+// pane's directory could not be read: a caller must not substitute its own.
+func terminalInfo(ctx context.Context, client *rex.Client, target string) (cwd, agent string, known bool) {
 	proc, err := client.BlockProcess(ctx, target)
 	if err == nil {
 		if proc.Foreground != nil && proc.Foreground.Cwd != "" {
@@ -213,13 +215,10 @@ func terminalInfo(ctx context.Context, client *rex.Client, target string) (cwd, 
 		}
 		agent = agentFromProcess(proc)
 	}
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	return cwd, agent
+	return cwd, agent, cwd != ""
 }
 
 func terminalCwd(ctx context.Context, client *rex.Client, target string) string {
-	cwd, _ := terminalInfo(ctx, client, target)
+	cwd, _, _ := terminalInfo(ctx, client, target)
 	return cwd
 }

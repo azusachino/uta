@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/azusachino/uta/internal/cli"
 	"github.com/azusachino/uta/internal/sys"
 	"github.com/spf13/cobra"
@@ -225,6 +227,9 @@ func changedMarkdown(env *cli.Env, root string) ([]string, error) {
 			continue
 		}
 		abs := filepath.Join(root, path)
+		if ownedSkillFile(root, abs) {
+			continue
+		}
 		if info, err := os.Stat(abs); err == nil && !info.IsDir() {
 			out = append(out, abs)
 		}
@@ -281,6 +286,38 @@ func runStyle(env *cli.Env, fix, changed bool, paths []string) error {
 	}
 	fmt.Fprintf(env.Stdout, "style: %d document(s) conform\n", len(targets))
 	return nil
+}
+
+// ownedSkillFile reports whether path sits inside an installed skill: one under
+// .agents/skills/ that platform.toml does not list as local. Its prose belongs to
+// the upstream repository and `uta skills` overwrites any local edit, so a style
+// gate must not report or fix it.
+func ownedSkillFile(root, path string) bool {
+	skillsDir := filepath.Join(root, ".agents", "skills")
+	rel, err := filepath.Rel(skillsDir, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	name := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+	if name == "" || name == rel {
+		return false // the directory itself, not a file inside a skill
+	}
+	return !localSkill(root, name)
+}
+
+// localSkill reports whether platform.toml lists name in [skills] local.
+func localSkill(root, name string) bool {
+	var raw struct {
+		Skills struct {
+			Local []string `toml:"local"`
+		} `toml:"skills"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(root, "platform.toml"), &raw); err != nil {
+		// No catalog or no table: nothing is declared local, so every installed
+		// skill is upstream's.
+		return false
+	}
+	return slices.Contains(raw.Skills.Local, name)
 }
 
 // styleTargets resolves the files to check: the given paths, or docs/ by default.

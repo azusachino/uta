@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/azusachino/uta/internal/loop"
@@ -33,6 +34,55 @@ func TestHeavyLock(t *testing.T) {
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("expected stale lock file to be removed, stat err=%v", err)
+		}
+	})
+
+	// Two callers racing for a free lock must not both get it: the create is the
+	// check, so exactly one Acquire reports a free lock.
+	t.Run("a racing acquire has exactly one winner", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "heavy.lock")
+		const callers = 8
+		var (
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			winners int
+		)
+		for i := 0; i < callers; i++ {
+			wg.Add(1)
+			go func(pid int) {
+				defer wg.Done()
+				holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: int64(pid), Command: "make check"})
+				if err != nil {
+					t.Errorf("acquire: %v", err)
+					return
+				}
+				if holder == nil {
+					mu.Lock()
+					winners++
+					mu.Unlock()
+				}
+			}(i)
+		}
+		wg.Wait()
+		if winners != 1 {
+			t.Fatalf("winners = %d, want exactly one", winners)
+		}
+	})
+
+	// A stale file from a dead process is cleared and the lock taken, not refused.
+	t.Run("a stale lock is cleared and taken", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "heavy.lock")
+		dead, _ := json.Marshal(loop.Held{PID: 999999, Since: 1, Command: "gone"})
+		if err := os.WriteFile(path, dead, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		holder, err := loop.Acquire(path, loop.Held{PID: os.Getpid(), Since: 2, Command: "make check"})
+		if err != nil || holder != nil {
+			t.Fatalf("acquire = (%+v, %v), want the cleared lock taken", holder, err)
+		}
+		got := loop.Holder(path)
+		if got == nil || got.PID != os.Getpid() {
+			t.Fatalf("holder = %+v, want this process", got)
 		}
 	})
 

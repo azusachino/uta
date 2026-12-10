@@ -2,6 +2,19 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## Unreleased
+
+### Fixed
+
+- **The heavy lock is taken atomically** ([#10](https://github.com/azusachino/uta/issues/10)). `uta loop heavy` created the lock with a check followed by a write, so two callers could both see a free lock and both run their command. The create is now `O_EXCL`, a stale file is cleared and the create retried once, and a racing test proves exactly one caller wins.
+- **A dispatch the template cannot run is refused** ([#3](https://github.com/azusachino/uta/issues/3), [#6](https://github.com/azusachino/uta/issues/6)). `--model` swaps a value, not a CLI, so a model from another family is now refused with the reason instead of failing later inside a rex block; and a template whose command ends in a list option (`--disallowedTools`, `--allowedTools`, `--add-dir`) is refused, because the prompt appended after its values becomes another value. A fixed flag such as `--model` after the list keeps working.
+- **A relative receipt pointer no longer resolves in the lead's checkout** ([#8](https://github.com/azusachino/uta/issues/8)). When the pane's directory cannot be read, `uta loop capture` reports `capture:cwd-unknown` and exits `1` instead of reading a same-named file from the caller's own directory; an absolute pointer still resolves without it.
+- **`uta kb style --changed` leaves an installed skill's prose to its upstream** ([#18](https://github.com/azusachino/uta/issues/18)). Files under `.agents/skills/<name>/` are skipped for every skill `platform.toml` does not list in `[skills] local`, so a refresh of an upstream skill no longer fails the changed-only gate, and `--fix` cannot rewrite the next refresh away. Local skills are still checked.
+
+### Changed
+
+- **The dispatch test pins the launched argv** ([#11](https://github.com/azusachino/uta/issues/11)). It asserts the expanded role body, the task and the first-message flag are in the command rex starts, so dropping the expansion or the separator now fails the test.
+
 ## 0.5.1 — 2026-12-10
 
 ### Changed

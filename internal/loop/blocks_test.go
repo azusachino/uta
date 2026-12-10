@@ -323,3 +323,28 @@ func TestResolveReceipt(t *testing.T) {
 		}
 	})
 }
+
+// A relative pointer with an unknown pane directory must not resolve against the
+// caller's own checkout: a same-named file there would be read as the receipt.
+func TestResolveReceiptRefusesAnUnknownCwd(t *testing.T) {
+	screen := "RECEIPT: .tmp/run/report.md\n"
+	got := loop.ResolveReceipt(screen, "", func(string) bool { return true })
+	if got == nil || !got.Unresolved {
+		t.Fatalf("pointer = %+v, want an unresolved relative pointer", got)
+	}
+	if got.Path != ".tmp/run/report.md" {
+		t.Fatalf("path = %q, want the raw relative pointer", got.Path)
+	}
+
+	// An absolute pointer needs no pane directory.
+	abs := loop.ResolveReceipt("RECEIPT: /ws/.tmp/run/report.md\n", "", func(string) bool { return true })
+	if abs == nil || abs.Unresolved || abs.Missing {
+		t.Fatalf("pointer = %+v, want the absolute path resolved", abs)
+	}
+
+	// With a known cwd the relative pointer resolves inside it.
+	ok := loop.ResolveReceipt(screen, "/ws", func(string) bool { return true })
+	if ok == nil || ok.Unresolved || ok.Path != "/ws/.tmp/run/report.md" {
+		t.Fatalf("pointer = %+v, want it resolved under the pane cwd", ok)
+	}
+}

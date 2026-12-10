@@ -146,6 +146,9 @@ func LaunchArgv(command, message string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if variadic := trailingVariadic(words); variadic != "" {
+		return nil, fmt.Errorf("template command ends in %s, whose values would swallow the prompt; end it with a fixed flag instead (for example --model)", variadic)
+	}
 	if shell == "" {
 		out := make([]string, 0, len(words)+len(flag)+1)
 		out = append(out, words...)
@@ -166,11 +169,82 @@ func LaunchArgv(command, message string) ([]string, error) {
 	return []string{shell, "-c", script, shell, message}, nil
 }
 
+// knownVariadicFlags are options that take a list, so a prompt appended straight
+// after their values becomes another value instead of the first message.
+var knownVariadicFlags = map[string]bool{
+	"--allowedTools":    true,
+	"--disallowedTools": true,
+	"--add-dir":         true,
+}
+
+// trailingVariadic reports the list flag whose values would swallow the prompt: the
+// last flag-word in command, when it is variadic and nothing but its values follow.
+func trailingVariadic(words []string) string {
+	last := ""
+	for _, word := range words {
+		if strings.HasPrefix(word, "--") {
+			last = word
+		}
+	}
+	if knownVariadicFlags[last] {
+		return last
+	}
+	return ""
+}
+
+// families name a vendor: two surfaces from different families do not share blind
+// spots, which is why a review may not come from the writer's own family.
+func FamilyForBin(bin string) string {
+	switch bin {
+	case "claude":
+		return "anthropic"
+	case "agy":
+		return "google"
+	case "pi":
+		return "" // a router: the model decides, not the binary
+	default:
+		return ""
+	}
+}
+
+// FamilyForModel names the vendor a model belongs to, or "" when it is not one we
+// can place.
+func FamilyForModel(model string) string {
+	name := strings.ToLower(model)
+	switch {
+	case strings.HasPrefix(name, "claude"), strings.Contains(name, "opus"),
+		strings.Contains(name, "sonnet"), strings.Contains(name, "haiku"):
+		return "anthropic"
+	case strings.HasPrefix(name, "gpt"), strings.HasPrefix(name, "o1"),
+		strings.HasPrefix(name, "o3"), strings.HasPrefix(name, "o4"), strings.HasPrefix(name, "codex"):
+		return "openai"
+	case strings.HasPrefix(name, "gemini"), strings.HasPrefix(name, "gemma"):
+		return "google"
+	}
+	return ""
+}
+
+// checkModelForBin refuses a model its template's CLI cannot run: swapping the
+// `--model` value does not swap the CLI, so a gpt model on a claude template only
+// fails later, in a rex block nobody is watching.
+func checkModelForBin(bin, model string) error {
+	binFamily, modelFamily := FamilyForBin(filepath.Base(bin)), FamilyForModel(model)
+	if binFamily == "" || modelFamily == "" || binFamily == modelFamily {
+		return nil
+	}
+	return fmt.Errorf("%s cannot run %s (a %s model): the template's CLI does not switch with --model; give the role a template for that CLI", filepath.Base(bin), model, modelFamily)
+}
+
 // WithModel replaces the `--model` argument in command with model.
 func WithModel(command, model string) (string, error) {
 	shell, _, words, err := splitLaunchCommand(command)
 	if err != nil {
 		return "", err
+	}
+	if len(words) > 0 {
+		if err := checkModelForBin(words[0], model); err != nil {
+			return "", err
+		}
 	}
 	idx := slices.Index(words, "--model")
 	if idx < 0 || idx+1 >= len(words) {

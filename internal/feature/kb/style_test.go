@@ -206,3 +206,40 @@ func TestStyleChangedFlag(t *testing.T) {
 		}
 	})
 }
+
+// An installed skill's Markdown belongs to its upstream repository, and `uta
+// skills` overwrites it: the changed-only ratchet must neither report nor fix it,
+// while a locally maintained skill is still checked.
+func TestStyleChangedSkipsInstalledSkills(t *testing.T) {
+	root := kbFixture(t)
+	upstream := filepath.Join(root, ".agents", "skills", "upstream-guide", "SKILL.md")
+	local := filepath.Join(root, ".agents", "skills", "mine", "SKILL.md")
+	writeFixtureFile(t, upstream, "The guide explains\none thing.\n")
+	writeFixtureFile(t, local, "My skill explains\none thing.\n")
+	writeFixtureFile(t, filepath.Join(root, "platform.toml"), "[skills]\nlocal = [\"mine\"]\n")
+
+	fake := &sys.FakeRunner{Handler: func(context.Context, sys.Cmd) (sys.Result, error) {
+		return sys.Result{Stdout: "" +
+			" M .agents/skills/upstream-guide/SKILL.md\n" +
+			" M .agents/skills/mine/SKILL.md\n"}, nil
+	}}
+	env := &cli.Env{RootDir: root, Runner: fake}
+
+	code, _, stderr := runKB(t, env, "style", "--changed")
+	if code != cli.ExitFail {
+		t.Fatalf("exit = %d, want %d (stderr %q)", code, cli.ExitFail, stderr)
+	}
+	if strings.Contains(stderr, "upstream-guide") {
+		t.Fatalf("stderr = %q, want the installed skill left to its upstream", stderr)
+	}
+	if !strings.Contains(stderr, "skills/mine/SKILL.md:1: wrapped-sentence") {
+		t.Fatalf("stderr = %q, want the local skill still checked", stderr)
+	}
+
+	if code, _, stderr := runKB(t, env, "style", "--changed", "--fix"); code != cli.ExitOK {
+		t.Fatalf("fix exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if raw, err := os.ReadFile(upstream); err != nil || string(raw) != "The guide explains\none thing.\n" {
+		t.Fatalf("installed skill was rewritten: %q (%v)", raw, err)
+	}
+}

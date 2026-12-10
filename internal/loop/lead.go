@@ -3,6 +3,8 @@ package loop
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -39,6 +41,37 @@ func Holder(path string) *Held {
 	}
 	_ = os.Remove(path)
 	return nil
+}
+
+// Acquire takes the heavy lock at path for held, or reports the live holder that
+// already owns it. The create is exclusive, so two callers racing for a free lock
+// cannot both win: the check and the write are the same system call. A stale file
+// from a dead process is cleared and the create retried once.
+func Acquire(path string, held Held) (holder *Held, err error) {
+	payload, err := json.Marshal(held)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			_, writeErr := file.Write(payload)
+			closeErr := file.Close()
+			if writeErr != nil || closeErr != nil {
+				_ = os.Remove(path)
+				return nil, errors.Join(writeErr, closeErr)
+			}
+			return nil, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if current := Holder(path); current != nil {
+			return current, nil
+		}
+		// Holder removed a stale file; one more attempt.
+	}
+	return nil, fmt.Errorf("heavy lock %s is taken but no holder reports", path)
 }
 
 // DetectHost returns "rex" when REX_BLOCK is set in env, or "" otherwise.
