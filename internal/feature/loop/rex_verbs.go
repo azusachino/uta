@@ -275,6 +275,11 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 					return &cli.ExitError{Code: cli.ExitUsage, Err: err}
 				}
 			}
+			if blocks, _ := looppkg.ReadBlocks(wsRoot, runSlug); blocks != nil {
+				if err := looppkg.CheckReviewsFamily(wsRoot, blocks, role, command, tpl.Reviews); err != nil {
+					return &cli.ExitError{Code: cli.ExitUsage, Err: err}
+				}
+			}
 			argv, err := looppkg.LaunchArgv(command, looppkg.ExpandRole(tpl.Body, wsRoot)+"\n\n"+task)
 			if err != nil {
 				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
@@ -293,6 +298,9 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 				runner = sys.ExecRunner{}
 			}
 			ctx := c.Context()
+			if err := checkSignedIn(ctx, env, runner, command); err != nil {
+				return err
+			}
 			staleStatus, staleErr := checkStaleCheckout(ctx, env, runner, wsRoot, "workstation root ("+wsRoot+")", "git merge --ff-only origin/main", allowStale)
 			if staleErr != nil {
 				return staleErr

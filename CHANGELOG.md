@@ -2,6 +2,13 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## [Unreleased]
+
+### Fixed
+
+- **A dispatch to a signed-out CLI is refused before a block starts** ([#4](https://github.com/azusachino/uta/issues/4)). `uta loop dispatch` probes the template's CLI first — `claude auth status`, `pi auth check --model … --no-refresh`, or agy's token file confirmed by `agy usage` — and refuses with `loop:signed-out <cli>` and exit `3` only on the measured signed-out answer, so an unsigned CLI is reported at dispatch instead of on a screen nobody is watching. A probe that fails any other way never blocks a dispatch.
+- **A reviewer from the writer's own family is refused** ([#7](https://github.com/azusachino/uta/issues/7)). A role template may declare `reviews: <role>,…`; dispatch then refuses the reviewer when it and an already-dispatched reviewed role resolve to the same family (via `FamilyForModel`, then the CLI's fixed family), instead of recording a same-family verdict. Unknown families never refuse.
+
 ## 0.5.2 — 2026-12-10
 
 ### Fixed
