@@ -44,9 +44,8 @@ func TestHeavyLock(t *testing.T) {
 		}
 	})
 
-	// Two callers racing for a free lock must not both get it: the kernel lock is
 	// Exclusion is proved with a second process, which is how `uta loop heavy`
-	// actually runs; a same-process re-lock is refused too, but the payload a real
+	// actually runs: a same-process re-lock is refused too, but the payload a real
 	// holder leaves is what a refused caller reports, and that needs a process.
 	t.Run("another process is refused with its holder", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "heavy.lock")
