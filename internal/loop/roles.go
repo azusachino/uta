@@ -13,9 +13,12 @@ import (
 )
 
 // Template holds a parsed role template's launch command, optional block kind, and standing instructions.
+// Reviews lists the roles this role reviews (frontmatter `reviews: writer,writer-pi`);
+// dispatch refuses it when it resolves to a reviewed role's family (#7).
 type Template struct {
 	Command string
 	Block   string
+	Reviews []string
 	Body    string
 }
 
@@ -44,6 +47,7 @@ func ParseTemplate(text string) (Template, error) {
 	var fm struct {
 		Command string `yaml:"command"`
 		Block   string `yaml:"block"`
+		Reviews string `yaml:"reviews"`
 	}
 	if err := yaml.Unmarshal([]byte(fmText), &fm); err != nil {
 		return Template{}, fmt.Errorf("parse template frontmatter: %w", err)
@@ -56,9 +60,16 @@ func ParseTemplate(text string) (Template, error) {
 	if block != "" && !validTemplateBlocks[block] {
 		return Template{}, fmt.Errorf("unknown template block %q (expected receipt|report|review|prose)", block)
 	}
+	var reviews []string
+	for _, r := range strings.Split(fm.Reviews, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			reviews = append(reviews, r)
+		}
+	}
 	return Template{
 		Command: cmd,
 		Block:   block,
+		Reviews: reviews,
 		Body:    strings.TrimSpace(bodyText),
 	}, nil
 }
@@ -230,6 +241,47 @@ func FamilyForModel(model string) string {
 		return "google"
 	}
 	return ""
+}
+
+// FamilyOf resolves a launch command's vendor: the model's family when the
+// model names one, else the CLI's fixed family (claude only; agy and pi route).
+func FamilyOf(command string) string {
+	if f := FamilyForModel(ModelOf(command)); f != "" {
+		return f
+	}
+	return FamilyForBin(CliOf(command))
+}
+
+// familyOfRecord resolves a recorded block's vendor the same way, falling back
+// to its role template's CLI when the recorded model names no family.
+func familyOfRecord(wsRoot string, b BlockRecord) string {
+	if f := FamilyForModel(b.Model); f != "" {
+		return f
+	}
+	return FamilyForBin(RoleCLI(wsRoot, b.Role))
+}
+
+// CheckReviewsFamily refuses a reviewer that shares a family with a role it
+// reviews and that this run already dispatched. Unknown families never refuse:
+// only a proved same-family pairing blocks the dispatch (#7).
+func CheckReviewsFamily(wsRoot string, blocks []BlockRecord, role, command string, reviews []string) error {
+	if len(reviews) == 0 {
+		return nil
+	}
+	reviewer := FamilyOf(command)
+	if reviewer == "" {
+		return nil
+	}
+	for _, b := range blocks {
+		if !slices.Contains(reviews, b.Role) {
+			continue
+		}
+		writer := familyOfRecord(wsRoot, b)
+		if writer != "" && writer == reviewer {
+			return fmt.Errorf("role %s reviews %s, but both resolve to the %s family (%s ran %s, %s runs %s): a reviewer must not share the writer's family; dispatch it on another family's CLI or model", role, b.Role, reviewer, b.Role, b.Model, role, ModelOf(command))
+		}
+	}
+	return nil
 }
 
 // checkModelForBin refuses a model its template's CLI cannot run: swapping the
