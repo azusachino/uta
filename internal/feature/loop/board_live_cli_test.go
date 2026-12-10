@@ -87,3 +87,36 @@ func TestReadPageFallsBackWithoutTerminals(t *testing.T) {
 		t.Fatalf("stdout = %q, want the plain capture", out.String())
 	}
 }
+
+// A block whose calls fail twice is still on the board, not dropped: a lane that
+// disappears from a board reads as gone.
+func TestRexTerminalsKeepsABlockItCannotRead(t *testing.T) {
+	ws := makeFakeWorkstation(t)
+	calls := 0
+	env := &cli.Env{
+		RootDir: ws,
+		Stderr:  &bytes.Buffer{},
+		EnvVar:  func(string) string { return "" },
+		Runner: &sys.FakeRunner{Handler: func(_ context.Context, cmd sys.Cmd) (sys.Result, error) {
+			if cmd.Name == "rex" && len(cmd.Args) > 1 && cmd.Args[0] == "block" && cmd.Args[1] == "ls" {
+				return sys.Result{Stdout: `{"blocks":[{"block_id":"block:w1","label":"run-w1"}]}`}, nil
+			}
+			if cmd.Name == "rex" && len(cmd.Args) > 1 && cmd.Args[0] == "block" && cmd.Args[1] == "call" {
+				calls++
+				return sys.Result{ExitCode: 1, Stderr: "connection reset"}, nil
+			}
+			return sys.Result{}, nil
+		}},
+	}
+
+	code, stdout, stderr := runLoopCmd(env, "board")
+	if code != cli.ExitOK {
+		t.Fatalf("code = %d, want 0 (stderr=%q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "run-w1") || !strings.Contains(stdout, "unknown") {
+		t.Fatalf("stdout = %q, want the unreadable block kept as unknown", stdout)
+	}
+	if calls < 2 {
+		t.Fatalf("process calls = %d, want a retry before giving up", calls)
+	}
+}

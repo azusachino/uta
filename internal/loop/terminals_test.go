@@ -263,3 +263,19 @@ func TestPausedOnBackgroundTask(t *testing.T) {
 // Keep unused imports out if needed by checking temp file helpers.
 var _ = os.ReadFile
 var _ = filepath.Join
+
+// A block whose process could not be read is unknown, and unknown counts as
+// working: one failed rex call must not end a wait or wish a lane away.
+func TestUnknownTerminalCountsAsWorking(t *testing.T) {
+	label := "run-w1"
+	unknown := loop.UnknownTerminal("block:w1", &label)
+	if unknown.State != "unknown" || unknown.Name == nil || *unknown.Name != label {
+		t.Fatalf("terminal = %+v, want an unknown row that keeps its name", unknown)
+	}
+	if !loop.IsWorking(unknown) {
+		t.Fatal("an unreadable block must count as working")
+	}
+	if loop.IsWorking(loop.Terminal{State: "finished"}) {
+		t.Fatal("a finished block must not count as working")
+	}
+}

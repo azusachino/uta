@@ -99,13 +99,22 @@ func rexTerminalsCount(ctx context.Context, env *cli.Env, client *rex.Client, ru
 		}
 		proc, err := client.BlockProcess(ctx, b.BlockID)
 		if err != nil {
-			skipped++
-			continue
+			// One failed call must not make a working lane vanish: retry once, and
+			// keep the block with an unknown state if it fails again, so a wait
+			// treats it as still running rather than as gone.
+			if proc, err = client.BlockProcess(ctx, b.BlockID); err != nil {
+				skipped++
+				list = append(list, looppkg.UnknownTerminal(b.BlockID, b.Label))
+				continue
+			}
 		}
 		recs, err := client.BlockProgramStatus(ctx, b.BlockID)
 		if err != nil {
-			skipped++
-			continue
+			if recs, err = client.BlockProgramStatus(ctx, b.BlockID); err != nil {
+				skipped++
+				list = append(list, looppkg.UnknownTerminal(b.BlockID, b.Label))
+				continue
+			}
 		}
 		list = append(list, looppkg.RexTerminal(b.BlockID, b.Label, toLoopProcess(proc), toLoopStatuses(recs)))
 	}
