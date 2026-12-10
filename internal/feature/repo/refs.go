@@ -166,7 +166,7 @@ func refreshAll(env *cli.Env, git gitRunner, root string, entries []workstation.
 		workers = len(entries)
 	}
 	refresher := &refSync{git: git, root: root}
-	bar := tui.NewProgress(env.Stderr)
+	bar := tui.NewProgress(env, env.Stderr)
 	var (
 		next      atomic.Int64
 		completed atomic.Int64

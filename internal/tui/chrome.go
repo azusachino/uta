@@ -87,6 +87,12 @@ func (c Chrome) Footer(keys ...string) string {
 	return strings.Join(styled, c.Dim(" · "))
 }
 
+// The two halves of a progress bar, styled once rather than per frame.
+var (
+	progressFull  = lipgloss.NewStyle().Foreground(lipgloss.Color("114"))
+	progressEmpty = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
+)
+
 // Fit cuts a line to width so a narrow terminal does not wrap a table into
 // confetti. Width counts screen columns, not runes: a CJK label is two columns
 // per character, and counting runes would leave the line too wide to fit. A

@@ -170,7 +170,7 @@ func (s *syncer) syncEntries(entries []workstation.Repo, workers int) []syncRow 
 	if workers > len(entries) {
 		workers = len(entries)
 	}
-	bar := tui.NewProgress(s.git.env.Stderr)
+	bar := tui.NewProgress(s.git.env, s.git.env.Stderr)
 	var (
 		next      atomic.Int64
 		completed atomic.Int64

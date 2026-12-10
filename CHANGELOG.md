@@ -2,6 +2,12 @@
 
 Notable changes to uta, newest first. The shape follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/); each entry says what changed and why.
 
+## 0.5.1 — 2026-12-10
+
+### Changed
+
+- **The progress bar shows a percentage, and it is the shared surface it claimed to be.** `uta repo sync` and `uta repo refs` now read `[####----] 9/37 · 24%` with the filled cells and the counts styled from `internal/tui`'s chrome, so the 0.5.0 note about moving progress behind one seam finally has something to look at. `NO_COLOR` and a redirected stderr keep the plain frame, and a redirected stream still draws nothing at all.
+
 ## 0.5.0 — 2026-12-10
 
 ### Added
