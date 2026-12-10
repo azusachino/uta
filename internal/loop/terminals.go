@@ -117,9 +117,19 @@ func NeedsScreenToDecideLiveness(t Terminal) bool {
 	return t.State == "live" && !IsWorking(t)
 }
 
+// UnknownTerminal is a block whose process or status could not be read: it is
+// reported rather than dropped, and counts as working, because a state nobody
+// could read must never end a wait.
+func UnknownTerminal(blockID string, label *string) Terminal {
+	return Terminal{Address: blockID, Name: label, State: "unknown"}
+}
+
 // IsWorking reports whether a live block can still produce news.
 // A silent block (booting, or a plain command) counts as working.
 func IsWorking(t Terminal) bool {
+	if t.State == "unknown" {
+		return true
+	}
 	if t.State != "live" {
 		return false
 	}
