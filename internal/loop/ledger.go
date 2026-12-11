@@ -78,6 +78,34 @@ func RecordBlock(root, run string, block BlockRecord) error {
 	return err
 }
 
+// DispatchedRun returns the run whose ledger records block as a dispatched agent (any role but
+// `bg`), or "" when no run does. A worker's own `uta loop bg` uses it to inherit the run the lead
+// dispatched it into, so the run's board and prune see the worker's gate blocks.
+func DispatchedRun(root, block string) string {
+	if block == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(filepath.Join(root, ".tmp"))
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), "session-") {
+			continue
+		}
+		blocks, ok := ReadBlocks(root, e.Name())
+		if !ok {
+			continue
+		}
+		for _, b := range blocks {
+			if b.ID == block && b.Role != "bg" {
+				return e.Name()
+			}
+		}
+	}
+	return ""
+}
+
 // ResolveBlock finds target in blocks by exact ID first, then by unique label.
 // If multiple blocks share label target, it returns (BlockRecord{}, matches, false).
 func ResolveBlock(blocks []BlockRecord, target string) (matched BlockRecord, ambiguous []BlockRecord, ok bool) {

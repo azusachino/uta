@@ -157,6 +157,7 @@
           "items": { "$ref": "#/$defs/checkEntry" }
         },
         "cost": { "type": "integer", "minimum": 0 },
+        "findings": { "type": "integer", "minimum": 0 },
         "lane": { "type": "string" },
         "block": { "type": "string" }
       }

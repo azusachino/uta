@@ -107,13 +107,13 @@ A block's program exits, but an interactive agent never exits by itself, and a `
 
 Closes one block by name on the rex board (`uta loop kill r2-w1`). With `--run <task>` it then resolves the block against `.tmp/<task>/blocks` and appends a `close` event to `.tmp/<task>/run.jsonl`, so `uta loop tick` stops listing it as a working block instead of trusting a board the lead has already emptied. The event names the resolved block id (`block:1`), not the label typed on the command line.
 
-Without `--run` it only closes the block, exactly as before. It appends nothing when the task has no `run.jsonl` (no store is created), and if the append fails it warns on stderr (`loop:kill-record-failed`) and still exits `0`, because the block is already closed. A malformed `--run` slug exits `2` before the block is touched.
+With `--run`, a block rex no longer has (`rex block close` exits `3`, not found) is already closed: `kill` says so on stderr, appends the `close` event and exits `0`, so a block closed some other way stops being listed as working. Without `--run` it only closes the block, exactly as before, and a missing block is still an error. It appends nothing when the task has no `run.jsonl` (no store is created), and if the append fails it warns on stderr (`loop:kill-record-failed`) and still exits `0`, because the block is already closed. A malformed `--run` slug exits `2` before the block is touched.
 
 ### `uta loop prune --run <task> | --session [--apply]`
 
 Closes the blocks this run started that are no longer working. It reads `.tmp/<task>/blocks` and the rex board, and closes only recorded blocks whose program has exited or whose status is `done`, `idle` or `finished`.
 
-`uta loop bg` without `--run` records its block under the session of the calling block, in `.tmp/session-<REX_BLOCK>/blocks`. `--session` prunes that ledger instead of a run's, so a session can close every finished gate block it started. Pass exactly one of `--run` and `--session` (otherwise exit `2`).
+`uta loop bg` without `--run` first looks for a run that dispatched the calling block (a `.tmp/<run>/blocks` line for `REX_BLOCK` with a role other than `bg`) and joins it, so a worker's gate is on the lead's `board --run` and `prune --run` without the worker passing `--run`. Otherwise it records its block under the session of the calling block, in `.tmp/session-<REX_BLOCK>/blocks`. `--session` prunes that ledger instead of a run's, so a session can close every finished gate block it started. Pass exactly one of `--run` and `--session` (otherwise exit `2`).
 
 It prints one line per block, `<id> <label> <state>`, then the count: `would close <n> (pass --apply to close)` in the default dry run, or `closed <n>` with `--apply`. A run with no records or nothing settled prints `nothing to close`. It exits 0 when it closed something or had nothing to close, and 2 on a usage error or a rex failure.
 

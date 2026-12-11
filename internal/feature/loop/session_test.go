@@ -69,6 +69,36 @@ func TestBgSessionRecordAndPrune(t *testing.T) {
 	}
 }
 
+// azusachino/uta#29: a worker's bg without --run joins the run that dispatched the worker, so
+// prune --run closes it; a bg from a block no run dispatched stays under its session.
+func TestBgInheritsTheDispatchingRun(t *testing.T) {
+	t.Setenv("REX_BLOCK", "block:worker")
+	ws := makeFakeWorkstation(t)
+	if err := looppkg.RecordBlock(ws, "r5", looppkg.BlockRecord{ID: "block:worker", Label: "r5-w1", Role: "writer-pi", Model: "m", At: "2026-12-01T09:00:00.000Z"}); err != nil {
+		t.Fatal(err)
+	}
+	fake := sessionFakeRex("2")
+
+	if code, _, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--name", "gate", "--", "make", "check"); code != 0 {
+		t.Fatalf("bg code=%d stderr=%q", code, stderr)
+	}
+	recs, _ := looppkg.ReadBlocks(ws, "r5")
+	if len(recs) != 2 || recs[1].ID != "block:42" || recs[1].Label != "r5-gate" || recs[1].Role != "bg" {
+		t.Fatalf("run ledger = %+v, want the worker plus bg block:42 labelled r5-gate", recs)
+	}
+	if _, ok := looppkg.ReadBlocks(ws, "session-block-worker"); ok {
+		t.Fatal("an inherited bg must not also go to the session ledger")
+	}
+
+	t.Setenv("REX_BLOCK", "block:stranger")
+	if code, _, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--name", "gate", "--", "make", "check"); code != 0 {
+		t.Fatalf("bg code=%d stderr=%q", code, stderr)
+	}
+	if recs, ok := looppkg.ReadBlocks(ws, "session-block-stranger"); !ok || len(recs) != 1 {
+		t.Fatalf("session ledger = %v, %v; a block no run dispatched keeps its session", recs, ok)
+	}
+}
+
 func TestPruneNeedsExactlyOneOfRunOrSession(t *testing.T) {
 	t.Setenv("REX_BLOCK", "block:lead")
 	ws := makeFakeWorkstation(t)

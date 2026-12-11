@@ -305,6 +305,7 @@ func recordRoundCommand(env *cli.Env, runSlug *string) *cobra.Command {
 		checks   []string
 		evidence []string
 		cost     int
+		findings int
 		lane     string
 		block    string
 		id       string
@@ -333,21 +334,30 @@ func recordRoundCommand(env *cli.Env, runSlug *string) *cobra.Command {
 				v := cost
 				costPtr = &v
 			}
+			var findingsPtr *int
+			if c.Flags().Changed("findings") {
+				if findings < 0 {
+					return recordUsageMsg(env, "record:usage: --findings cannot be negative")
+				}
+				v := findings
+				findingsPtr = &v
+			}
 			ev := looppkg.RecordEvent{
-				V:       looppkg.RecordVersion,
-				At:      recordNow(env),
-				Kind:    looppkg.KindRound,
-				ID:      id,
-				Slice:   sliceNum,
-				Round:   roundNum,
-				Role:    role,
-				Model:   model,
-				Verdict: verdict,
-				Commit:  commit,
-				Checks:  parsedChecks,
-				Cost:    costPtr,
-				Lane:    lane,
-				Block:   block,
+				V:        looppkg.RecordVersion,
+				At:       recordNow(env),
+				Kind:     looppkg.KindRound,
+				ID:       id,
+				Slice:    sliceNum,
+				Round:    roundNum,
+				Role:     role,
+				Model:    model,
+				Verdict:  verdict,
+				Commit:   commit,
+				Checks:   parsedChecks,
+				Cost:     costPtr,
+				Findings: findingsPtr,
+				Lane:     lane,
+				Block:    block,
 			}
 			prepared, mdPath, err := appendAndRenderRecord(env, *runSlug, ev)
 			if err != nil {
@@ -366,6 +376,7 @@ func recordRoundCommand(env *cli.Env, runSlug *string) *cobra.Command {
 	cmd.Flags().StringArrayVar(&checks, "check", nil, "check entry '<command> => <exit>' (repeatable or '; '-separated)")
 	cmd.Flags().StringArrayVar(&evidence, "evidence", nil, "alias for --check")
 	cmd.Flags().IntVar(&cost, "cost", 0, "round token or dollar cost")
+	cmd.Flags().IntVar(&findings, "findings", 0, "verifier or reviewer findings count; feeds the slice's no-progress bound")
 	cmd.Flags().StringVar(&lane, "lane", "", "lane name (optional)")
 	cmd.Flags().StringVar(&block, "block", "", "block id (optional)")
 	cmd.Flags().StringVar(&id, "id", "", "explicit event id")

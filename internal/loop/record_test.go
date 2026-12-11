@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -172,8 +174,8 @@ func TestAggregateTickAndSchemaFile(t *testing.T) {
 	if len(st.WorkingBlocks) != 1 || st.WorkingBlocks[0].Block != "b2" {
 		t.Fatalf("expected only verifier b2 still working, got %+v", st.WorkingBlocks)
 	}
-	if len(st.Bounds) != 2 {
-		t.Fatalf("expected 2 bounds (make check + writer rounds), got %+v", st.Bounds)
+	if len(st.Bounds) != 1 {
+		t.Fatalf("expected 1 bound (make check; writer rounds spend none), got %+v", st.Bounds)
 	}
 
 	schemaPath := filepath.Join("..", "..", "docs", "run-record.events.schema.json")
@@ -193,28 +195,55 @@ func TestAggregateTickAndSchemaFile(t *testing.T) {
 	}
 }
 
-func TestAggregateTickCountsWriterRoundRoles(t *testing.T) {
-	events := []RecordEvent{
+func TestAggregateTickNoProgressBound(t *testing.T) {
+	round := func(n int, role, verdict string, findings *int) RecordEvent {
+		return RecordEvent{V: 1, At: "2026-12-01T10:0" + strconv.Itoa(n) + ":00Z", Kind: KindRound, Slice: 1, Round: n, Role: role, Model: "m", Verdict: verdict, Findings: findings}
+	}
+	noProgress := func(events []RecordEvent) *BoundState {
+		st := AggregateTick(events)
+		for i := range st.Bounds {
+			if st.Bounds[i].Slice == 1 && st.Bounds[i].Gate == NoProgressGate {
+				return &st.Bounds[i]
+			}
+		}
+		return nil
+	}
+	base := []RecordEvent{
 		{V: 1, At: "2026-12-01T10:00:00Z", Kind: KindRun, Run: "demo"},
-		{V: 1, At: "2026-12-01T10:01:00Z", Kind: KindSlice, Slice: 1, Title: "s1", DoneWhen: "ok", Lane: "w1", Status: "working"},
-		{V: 1, At: "2026-12-01T10:02:00Z", Kind: KindRound, Slice: 1, Round: 1, Role: "writer-pi", Model: "m", Verdict: "progress"},
-		{V: 1, At: "2026-12-01T10:03:00Z", Kind: KindRound, Slice: 1, Round: 2, Role: "writer-claude", Model: "m", Verdict: "progress"},
-		{V: 1, At: "2026-12-01T10:04:00Z", Kind: KindRound, Slice: 1, Round: 3, Role: "fixer", Model: "m", Verdict: "progress"},
-		{V: 1, At: "2026-12-01T10:05:00Z", Kind: KindRound, Slice: 1, Round: 4, Role: "verifier", Model: "m", Verdict: "PASS"},
+		{V: 1, At: "2026-12-01T10:00:30Z", Kind: KindSlice, Slice: 1, Title: "s1", DoneWhen: "ok", Lane: "w1", Status: "working"},
 	}
 
-	st := AggregateTick(events)
-	var got *BoundState
-	for i := range st.Bounds {
-		if st.Bounds[i].Slice == 1 && st.Bounds[i].Gate == "writer rounds" {
-			got = &st.Bounds[i]
-		}
+	// Writer rounds alone spend no bound: there is no fixed round cap any more.
+	writersOnly := append(slices.Clone(base),
+		round(1, "writer-pi", "progress", nil), round(2, "writer-pi", "progress", nil),
+		round(3, "writer-pi", "progress", nil), round(4, "writer-pi", "progress", nil),
+		round(5, "writer-pi", "progress", nil), round(6, "writer-pi", "progress", nil),
+		round(7, "writer-pi", "done", nil))
+	if got := noProgress(writersOnly); got != nil {
+		t.Fatalf("writer rounds without findings must not spend a bound, got %+v", got)
 	}
-	if got == nil {
-		t.Fatalf("expected a writer rounds bound for slice 1, got %+v", st.Bounds)
+
+	// 5 -> 3 improves; 3 does not beat 3; 4 does not beat 3: two rounds without progress.
+	stalled := append(slices.Clone(base),
+		round(1, "verifier", "FAIL", intPtr(5)), round(2, "verifier", "FAIL", intPtr(3)),
+		round(3, "verifier", "FAIL", intPtr(3)), round(4, "verifier", "FAIL", intPtr(4)))
+	got := noProgress(stalled)
+	if got == nil || got.Fail != 2 || got.Max != NoProgressMax || got.Left != 0 {
+		t.Fatalf("no-progress bound = %+v, want 2/%d (0 left)", got, NoProgressMax)
 	}
-	if got.Fail != 3 || got.Max != DefaultWriterRoundMax || got.Left != DefaultWriterRoundMax-3 {
-		t.Fatalf("writer rounds bound = %+v, want 3/%d (%d left)", got, DefaultWriterRoundMax, DefaultWriterRoundMax-3)
+
+	// A new best resets the streak, even after a stall.
+	recovered := append(slices.Clone(stalled), round(5, "verifier", "PASS", intPtr(0)))
+	got = noProgress(recovered)
+	if got == nil || got.Fail != 0 || got.Left != NoProgressMax {
+		t.Fatalf("after a new best, bound = %+v, want 0/%d", got, NoProgressMax)
+	}
+}
+
+func TestRoundFindingsValidation(t *testing.T) {
+	ev := RecordEvent{V: 1, At: "2026-12-01T10:00:00Z", Kind: KindRound, Slice: 1, Round: 1, Role: "verifier", Model: "m", Verdict: "FAIL", Findings: intPtr(-1)}
+	if err := ValidateRecordEvent(ev); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("negative findings: err = %v, want ErrInvalidRecord", err)
 	}
 }
 
