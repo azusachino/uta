@@ -4,7 +4,14 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **A slice stops when it stops improving, not after six writer rounds** ([#29](https://github.com/azusachino/uta/issues/29), [decision 0010](docs/decisions/0010-progress-bound-replaces-the-round-cap.md)). `uta loop record round --findings <n>` records the verifier's findings count, and `tick` reports a per-slice `no progress k/2` bound: a round that does not beat the slice's best findings count adds one, a new best resets it. The derived `writer rounds used/6` bound is gone, because a fixed count cannot tell a converging slice from one going in circles. `tick --json` keeps its shape; its `bounds` carry `no progress` entries instead of `writer rounds` ones.
+
 ### Fixed
+
+- **A worker's gate block joins the lead's run** ([#29](https://github.com/azusachino/uta/issues/29)). `uta loop bg` without `--run`, called from a block a run dispatched, records the block under that run, so `board --run` and `prune --run` see it. Before, it went to the worker's session ledger, and a run's failing gates stayed open after the run stopped.
+- **`kill --run` settles a block rex already closed** ([#29](https://github.com/azusachino/uta/issues/29)). When `rex block close` answers not found (exit `3`), `kill --run` records the `close` event and exits `0` instead of failing before the record, so `tick` stops listing the block as working. Without `--run` a missing block is still an error.
 
 - **A dispatch to a signed-out CLI is refused before a block starts** ([#4](https://github.com/azusachino/uta/issues/4)). `uta loop dispatch` probes the template's CLI first — `claude auth status`, `pi auth check --model … --no-refresh`, or agy's token file confirmed by `agy usage` — and refuses with `loop:signed-out <cli>` and exit `3` only on the measured signed-out answer, so an unsigned CLI is reported at dispatch instead of on a screen nobody is watching. A probe that fails any other way never blocks a dispatch.
 - **A reviewer from the writer's own family is refused** ([#7](https://github.com/azusachino/uta/issues/7)). A role template may declare `reviews: <role>,…`; dispatch then refuses the reviewer when it and an already-dispatched reviewed role resolve to the same family (via `FamilyForModel`, then the CLI's fixed family), instead of recording a same-family verdict. Unknown families never refuse.

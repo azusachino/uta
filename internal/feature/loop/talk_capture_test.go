@@ -152,6 +152,48 @@ func TestKillRunRecordsClose(t *testing.T) {
 	}
 }
 
+// azusachino/uta#29: with --run, a block rex already closed is recorded as closed, so tick
+// stops listing it; without --run the not-found error still fails the call.
+func TestKillRunRecordsAnAlreadyClosedBlock(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	jsonlPath, _ := looppkg.RecordPaths(ws, "r3")
+	if err := os.MkdirAll(filepath.Dir(jsonlPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, ev := range []looppkg.RecordEvent{
+		{V: 1, At: "2026-12-01T09:00:00Z", Kind: looppkg.KindRun, Run: "r3"},
+		{V: 1, At: "2026-12-01T09:00:02Z", Kind: looppkg.KindDispatch, Lane: "v1", Role: "verifier", Model: "m", Block: "block:gone"},
+	} {
+		line, err := looppkg.MarshalRecordEvent(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, line)
+	}
+	if err := os.WriteFile(jsonlPath, []byte(strings.Join(lines, "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "close", "block:gone"),
+		Result: sys.Result{ExitCode: 3, Stderr: `Error: block target "block:gone" not found`},
+	})
+	env := func() *cli.Env { return &cli.Env{Runner: fake, RootDir: ws} }
+
+	if code, _, _ := runLoopCmd(env(), "kill", "block:gone"); code == 0 {
+		t.Fatal("kill without --run on a missing block must still fail")
+	}
+	if code, _, errOut := runLoopCmd(env(), "kill", "block:gone", "--run", "r3"); code != 0 {
+		t.Fatalf("kill --run on a closed block: code=%d err=%q", code, errOut)
+	}
+	code, out, _ := runLoopCmd(env(), "tick", "--run", "r3")
+	if code != 0 || !strings.Contains(out, "working blocks: none") {
+		t.Fatalf("tick after kill --run: code=%d out=%q", code, out)
+	}
+}
+
 func TestKillRunWithoutStoreCreatesNothing(t *testing.T) {
 	t.Setenv("REX_BLOCK", "lead")
 	ws := makeFakeWorkstation(t)

@@ -122,6 +122,7 @@ type RecordEvent struct {
 	Verdict      string        `json:"verdict,omitempty"`
 	Checks       []RecordCheck `json:"checks,omitempty"`
 	Cost         *int          `json:"cost,omitempty"`
+	Findings     *int          `json:"findings,omitempty"`
 	Text         string        `json:"text,omitempty"`
 	By           string        `json:"by,omitempty"`
 	Gate         string        `json:"gate,omitempty"`
@@ -242,6 +243,9 @@ func ValidateRecordEvent(ev RecordEvent) error {
 		}
 		if !validRoundVerdicts[ev.Verdict] {
 			return fmt.Errorf("%w: round has invalid verdict %q", ErrInvalidRecord, ev.Verdict)
+		}
+		if ev.Findings != nil && *ev.Findings < 0 {
+			return fmt.Errorf("%w: round 'findings' cannot be negative", ErrInvalidRecord)
 		}
 		if ev.Commit != "" && ev.Commit != "none" && !IsValidFullSHA(ev.Commit) {
 			return fmt.Errorf("%w: invalid round commit %q (expected full commit sha or 'none')", ErrInvalidRecord, ev.Commit)
@@ -654,15 +658,16 @@ type BoundState struct {
 
 // RoundState holds a summarized round record for tick output.
 type RoundState struct {
-	At      string        `json:"at"`
-	Slice   int           `json:"slice"`
-	Round   int           `json:"round"`
-	Role    string        `json:"role"`
-	Model   string        `json:"model"`
-	Verdict string        `json:"verdict"`
-	Commit  string        `json:"commit,omitempty"`
-	Checks  []RecordCheck `json:"checks,omitempty"`
-	Cost    *int          `json:"cost,omitempty"`
+	At       string        `json:"at"`
+	Slice    int           `json:"slice"`
+	Round    int           `json:"round"`
+	Role     string        `json:"role"`
+	Model    string        `json:"model"`
+	Verdict  string        `json:"verdict"`
+	Commit   string        `json:"commit,omitempty"`
+	Checks   []RecordCheck `json:"checks,omitempty"`
+	Cost     *int          `json:"cost,omitempty"`
+	Findings *int          `json:"findings,omitempty"`
 }
 
 // StopState holds one stop event.
@@ -745,8 +750,19 @@ func applyLaneEvent(m map[string]*LaneState, ev RecordEvent) *LaneState {
 	return l
 }
 
-// DefaultWriterRoundMax is the per-slice writer round bound from the autoloop skill.
-const DefaultWriterRoundMax = 6
+// NoProgressMax is the per-slice progress bound from the autoloop skill: a slice stops after
+// this many rounds in a row whose findings count does not beat the slice's best so far. The
+// writer's gates are the train set and the verifier's findings the held-out test, so a slice
+// runs while the test improves rather than for a fixed number of rounds (decision 0010).
+const NoProgressMax = 2
+
+// NoProgressGate names the progress bound in tick output.
+const NoProgressGate = "no progress"
+
+type sliceProgress struct {
+	best   int
+	streak int
+}
 
 // AggregateTick folds a validated run event log into TickState.
 func AggregateTick(events []RecordEvent) TickState {
@@ -770,7 +786,8 @@ func AggregateTick(events []RecordEvent) TickState {
 	}
 	boundsMap := make(map[boundKey]*BoundState)
 	var boundOrder []boundKey
-	writerRounds := make(map[int]int)
+	progress := make(map[int]*sliceProgress)
+	var progressOrder []int
 	var dispatches []DispatchState
 
 	for _, ev := range events {
@@ -809,19 +826,30 @@ func AggregateTick(events []RecordEvent) TickState {
 		case KindRound:
 			state.Rounds++
 			r := RoundState{
-				At:      ev.At,
-				Slice:   ev.Slice,
-				Round:   ev.Round,
-				Role:    ev.Role,
-				Model:   ev.Model,
-				Verdict: ev.Verdict,
-				Commit:  ev.Commit,
-				Checks:  slices.Clone(ev.Checks),
-				Cost:    ev.Cost,
+				At:       ev.At,
+				Slice:    ev.Slice,
+				Round:    ev.Round,
+				Role:     ev.Role,
+				Model:    ev.Model,
+				Verdict:  ev.Verdict,
+				Commit:   ev.Commit,
+				Checks:   slices.Clone(ev.Checks),
+				Cost:     ev.Cost,
+				Findings: ev.Findings,
 			}
 			state.LatestRound = &r
-			if isWriterRoundRole(ev.Role) {
-				writerRounds[ev.Slice]++
+			if ev.Findings != nil {
+				p, seen := progress[ev.Slice]
+				switch {
+				case !seen:
+					progress[ev.Slice] = &sliceProgress{best: *ev.Findings}
+					progressOrder = append(progressOrder, ev.Slice)
+				case *ev.Findings < p.best:
+					p.best = *ev.Findings
+					p.streak = 0
+				default:
+					p.streak++
+				}
 			}
 			lane := ev.Lane
 			if lane == "" {
@@ -882,34 +910,26 @@ func AggregateTick(events []RecordEvent) TickState {
 	for _, k := range boundOrder {
 		state.Bounds = append(state.Bounds, *boundsMap[k])
 	}
-	for _, n := range sliceNums {
-		used := writerRounds[n]
-		if used == 0 && slicesMap[n].Status != "working" {
+	sort.Ints(progressOrder)
+	for _, n := range progressOrder {
+		if _, hasExplicit := boundsMap[boundKey{slice: n, gate: NoProgressGate}]; hasExplicit {
 			continue
 		}
-		if _, hasExplicit := boundsMap[boundKey{slice: n, gate: "writer rounds"}]; hasExplicit {
-			continue
-		}
-		left := DefaultWriterRoundMax - used
+		streak := progress[n].streak
+		left := NoProgressMax - streak
 		if left < 0 {
 			left = 0
 		}
 		state.Bounds = append(state.Bounds, BoundState{
 			Slice: n,
-			Gate:  "writer rounds",
-			Fail:  used,
-			Max:   DefaultWriterRoundMax,
+			Gate:  NoProgressGate,
+			Fail:  streak,
+			Max:   NoProgressMax,
 			Left:  left,
 		})
 	}
 
 	return state
-}
-
-// isWriterRoundRole reports whether role spends writer rounds. Role templates are
-// named `writer` or `writer-<harness>`, so the prefix counts too.
-func isWriterRoundRole(role string) bool {
-	return role == "writer" || role == "fixer" || strings.HasPrefix(role, "writer-")
 }
 
 func removeBlockDispatches(dispatches []DispatchState, block string) []DispatchState {
@@ -1166,13 +1186,17 @@ func RenderRecordMarkdown(events []RecordEvent) string {
 		if r.Cost != nil {
 			cost = strconv.Itoa(*r.Cost)
 		}
+		verdict := r.Verdict
+		if r.Findings != nil {
+			verdict = fmt.Sprintf("%s (%d findings)", r.Verdict, *r.Findings)
+		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s |\n",
 			mdCell(r.At),
 			r.Slice,
 			r.Round,
 			mdCell(r.Role),
 			mdCell(r.Model),
-			mdCell(r.Verdict),
+			mdCell(verdict),
 			mdCell(nonEmptyOr(r.Commit, "none")),
 			mdCell(evidence),
 			cost,

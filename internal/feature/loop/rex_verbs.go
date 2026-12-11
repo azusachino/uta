@@ -403,6 +403,15 @@ func bgCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wsRoot, err := env.Root()
+			if err != nil {
+				return err
+			}
+			// A worker's gate without --run joins the run that dispatched the worker, so the
+			// lead's board and prune --run see it (azusachino/uta#29).
+			if runSlug == "" {
+				runSlug = looppkg.DispatchedRun(wsRoot, self)
+			}
 			base := name
 			if base == "" {
 				slug := nonAlnumRe.ReplaceAllString(args[0], "-")
@@ -436,10 +445,6 @@ func bgCommand(env *cli.Env) *cobra.Command {
 			recordRun := runSlug
 			if recordRun == "" {
 				recordRun = sessionRun(self)
-			}
-			wsRoot, err := env.Root()
-			if err != nil {
-				return err
 			}
 			at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
 			if err := looppkg.RecordBlock(wsRoot, recordRun, looppkg.BlockRecord{

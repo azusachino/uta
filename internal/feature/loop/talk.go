@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -132,7 +133,13 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 				return err
 			case "kill":
 				if err := client.CloseBlock(ctx, target); err != nil {
-					return mustRex(env, err)
+					// With --run, a block rex no longer has is already closed: record it so tick
+					// stops listing it (azusachino/uta#29). Without --run the error stands.
+					var ce *rex.CommandError
+					if runSlug == "" || !errors.As(err, &ce) || ce.ExitCode != rexExitNotFound {
+						return mustRex(env, err)
+					}
+					fmt.Fprintf(env.Stderr, "kill: %s is already closed; recording the close\n", target)
 				}
 				return recordBlockClose(env, runSlug, target)
 			default:
@@ -148,6 +155,9 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 	}
 	return cmd
 }
+
+// rexExitNotFound is rex's exit code for a target it does not have (`rex block close`, 1.0.1).
+const rexExitNotFound = 3
 
 // recordBlockClose appends a `close` event so `uta loop tick` stops listing a block the lead killed.
 // It is a no-op without --run, and without a working run store it creates nothing.
