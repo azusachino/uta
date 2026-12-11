@@ -4,6 +4,8 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## 0.6.0 — 2026-12-11
+
 ### Changed
 
 - **A slice stops when it stops improving, not after six writer rounds** ([#29](https://github.com/azusachino/uta/issues/29), [decision 0010](docs/decisions/0010-progress-bound-replaces-the-round-cap.md)). `uta loop record round --findings <n>` records the verifier's findings count, and `tick` reports a per-slice `no progress k/2` bound: a round that does not beat the slice's best findings count adds one, a new best resets it. The derived `writer rounds used/6` bound is gone, because a fixed count cannot tell a converging slice from one going in circles. `tick --json` keeps its shape; its `bounds` carry `no progress` entries instead of `writer rounds` ones.
