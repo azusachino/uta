@@ -2,6 +2,7 @@ package loop
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
@@ -32,6 +33,12 @@ which bg records under the session of the lead's block (REX_BLOCK).
 
 It never closes the lead's own block (REX_BLOCK), a block recorded with role lead,
 a block in a working state, or a window this run did not open.
+
+With --run, a live block the run dispatched less than 2 minutes ago is listed as
+skipped (dispatched <n>s ago) instead of closed: a fresh block reports no status
+until its agent's first one, so it looks settled while it is only starting. Every
+block prune closes is also appended to run.jsonl as a close event, as kill --run
+does, so tick and the log agree.
 
 Without --apply it prints what it would close and closes nothing.`,
 		Args: cobra.NoArgs,
@@ -69,6 +76,13 @@ Without --apply it prints what it would close and closes nothing.`,
 			}
 
 			rows := make([]looppkg.PruneRow, 0, len(blocks))
+			// With --run, a block's dispatch event dates it; --session has no run log, so
+			// nothing is held back there.
+			var dispatched map[string]time.Time
+			if !session {
+				dispatched, _ = looppkg.LatestDispatchTimes(wsRoot, runSlug)
+			}
+			now := env.Clock().UTC()
 			for _, rec := range blocks {
 				if rec.ID == self || rec.Role == "lead" {
 					continue
@@ -88,7 +102,8 @@ Without --apply it prints what it would close and closes nothing.`,
 				if err != nil {
 					records = nil
 				}
-				state, settled := looppkg.PruneState(looppkg.RexTerminal(rec.ID, b.Label, toLoopProcess(proc), toLoopStatuses(records)))
+				terminal := looppkg.RexTerminal(rec.ID, b.Label, toLoopProcess(proc), toLoopStatuses(records))
+				state, settled := looppkg.PruneState(terminal)
 				if !settled {
 					continue
 				}
@@ -96,30 +111,53 @@ Without --apply it prints what it would close and closes nothing.`,
 				if b.Label != nil && *b.Label != "" {
 					label = *b.Label
 				}
+				if age, fresh := looppkg.DispatchAge(terminal, dispatched[rec.ID], now, looppkg.PruneDispatchGrace); fresh {
+					rows = append(rows, looppkg.PruneRow{
+						ID:      rec.ID,
+						Label:   label,
+						State:   fmt.Sprintf("skipped (dispatched %ds ago)", int(age.Seconds())),
+						Skipped: true,
+					})
+					continue
+				}
 				rows = append(rows, looppkg.PruneRow{ID: rec.ID, Label: label, State: state})
 			}
 
 			// List first, then ask, then close: a confirmation can only be
 			// answered by someone who has seen what would go.
-			if apply && len(rows) > 0 && tui.Interactive(env) {
+			if apply && looppkg.PruneCount(rows) > 0 && tui.Interactive(env) {
 				if err := printPrune(env, rows, false); err != nil {
 					return err
 				}
-				if err := tui.RunConfirm(env, fmt.Sprintf("close these %d block(s)?", len(rows)), nil); err != nil {
+				if err := tui.RunConfirm(env, fmt.Sprintf("close these %d block(s)?", looppkg.PruneCount(rows)), nil); err != nil {
 					return err
 				}
 			}
 			if apply {
-				for i, row := range rows {
+				// The close event goes with the close, not after the whole pass, so a
+				// failure part-way leaves the run log naming exactly what was closed.
+				recordRun := ""
+				if !session {
+					recordRun = runSlug
+				}
+				var done []looppkg.PruneRow
+				for _, row := range rows {
+					if row.Skipped {
+						continue
+					}
 					if err := client.CloseBlock(ctx, row.ID); err != nil {
 						// Report only the blocks before the failure: the rest were
 						// never tried, and saying otherwise is a false record.
-						if printErr := printPrune(env, rows[:i], true); printErr != nil {
+						if printErr := printPrune(env, done, true); printErr != nil {
 							return printErr
 						}
 						fmt.Fprintf(env.Stderr, "prune:close-failed: %s %s\n", row.ID, row.Label)
 						return mustRex(env, err)
 					}
+					if err := recordBlockClose(env, recordRun, row.ID); err != nil {
+						return err
+					}
+					done = append(done, row)
 				}
 			}
 			return printPrune(env, rows, apply)

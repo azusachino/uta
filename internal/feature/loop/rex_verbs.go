@@ -470,7 +470,7 @@ func bgCommand(env *cli.Env) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&name, "name", "", "terminal name")
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
-	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the command, print its last lines, close the block when it exits 0, and exit with its code")
+	cmd.Flags().BoolVar(&wait, "wait", false, "wait for the command, print its last lines, save a failing screen to .tmp/loop/gates/, close the block, and exit with its code")
 	return cmd
 }
 
@@ -483,28 +483,80 @@ func sessionRun(self string) string {
 // bgTailLines is how much of a finished block's screen bg --wait prints.
 const bgTailLines = 20
 
+// gateScreenDir is where a failing gate's full screen is kept, under the workstation root. A
+// worker runs every gate as `uta loop bg --wait`, so a failing one must leave no window behind:
+// the caller already has the exit code and the tail, and the file holds the rest.
+const gateScreenDir = ".tmp/loop/gates"
+
 // waitAndSettle waits for a bg block's command, prints the tail of its screen, and closes the
-// block when the command exited 0. A failing block stays open for inspection. The returned
-// exit code is the command's own, as heavy's is.
+// block. A passing block closes with `<id> exited 0; block closed`; a failing one has its full
+// screen saved to a file, then closes with `<id> exited <n>; block closed; screen saved to
+// <path>`. The returned exit code is the command's own, as heavy's is. When the screen cannot be
+// captured or saved the block stays open, because the file is the only copy left.
 func waitAndSettle(ctx context.Context, env *cli.Env, client *rex.Client, id string) error {
 	code, err := client.WaitBlock(ctx, id)
 	if err != nil {
 		return mustRex(env, err)
 	}
-	if screen, err := client.Capture(ctx, id); err == nil {
+	screen, screenErr := client.Capture(ctx, id)
+	if screenErr == nil {
 		lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
 		if len(lines) > bgTailLines {
 			lines = lines[len(lines)-bgTailLines:]
 		}
 		fmt.Fprintln(env.Stdout, strings.Join(lines, "\n"))
 	}
-	if code != 0 {
-		fmt.Fprintf(env.Stderr, "%s exited %d; block kept open: uta loop read %s, then uta loop kill %s\n", id, code, id, id)
+	if code == 0 {
+		if err := client.CloseBlock(ctx, id); err != nil {
+			return mustRex(env, err)
+		}
+		_, err = fmt.Fprintf(env.Stdout, "%s exited 0; block closed\n", id)
+		return err
+	}
+	path, saveErr := saveGateScreen(env, id, screen, screenErr)
+	if saveErr != nil {
+		fmt.Fprintf(env.Stderr, "%s exited %d; block kept open: %v; read it with uta loop read %s, then uta loop kill %s\n", id, code, saveErr, id, id)
 		return &cli.ExitError{Code: code}
 	}
 	if err := client.CloseBlock(ctx, id); err != nil {
-		return mustRex(env, err)
+		// The screen is already on disk, so the caller's code is still the answer, and the
+		// block left open is not lost evidence.
+		fmt.Fprintf(env.Stderr, "%s exited %d; screen saved to %s; closing the block failed: %v\n", id, code, path, err)
+		return &cli.ExitError{Code: code}
 	}
-	_, err = fmt.Fprintf(env.Stdout, "%s exited 0; block closed\n", id)
-	return err
+	fmt.Fprintf(env.Stderr, "%s exited %d; block closed; screen saved to %s\n", id, code, path)
+	return &cli.ExitError{Code: code}
+}
+
+// saveGateScreen writes a failing block's full screen under the workstation root and returns the
+// path. A capture that failed is an error rather than an empty file: an empty log would say the
+// screen was blank.
+func saveGateScreen(env *cli.Env, id, screen string, screenErr error) (string, error) {
+	if screenErr != nil {
+		return "", fmt.Errorf("screen capture failed: %w", screenErr)
+	}
+	root, err := env.Root()
+	if err != nil {
+		return "", fmt.Errorf("no workstation root to save it to: %w", err)
+	}
+	dir := filepath.Join(root, gateScreenDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("creating %s failed: %w", dir, err)
+	}
+	path := filepath.Join(dir, gateScreenName(id))
+	if !strings.HasSuffix(screen, "\n") {
+		screen += "\n"
+	}
+	if err := os.WriteFile(path, []byte(screen), 0o644); err != nil {
+		return "", fmt.Errorf("writing %s failed: %w", path, err)
+	}
+	return path, nil
+}
+
+// gateScreenName turns a block id into a file name. A block id is `block:<hex>`, and the only
+// characters that must not reach a path are the separators.
+func gateScreenName(id string) string {
+	safe := strings.ReplaceAll(id, "/", "-")
+	safe = strings.ReplaceAll(safe, "\\", "-")
+	return safe + ".log"
 }

@@ -95,7 +95,9 @@ A `RECEIPT: <path>` pointer to a JSON file works the same way in `capture`. On a
 
 ### Waiting on one block (`uta loop wait <block-id>`, `uta loop bg --wait`)
 
-`uta loop wait <block-id>` waits for that block's command to exit instead of watching a run. It prints the last 20 lines of the block's screen, closes the block when the command exited `0`, keeps a failing block open with `<id> exited <n>; block kept open: uta loop read <id>, then uta loop kill <id>` on stderr, and exits with the command's own code, as `uta loop heavy` does. It takes neither `--run` nor `--timeout` (exit `2`). `uta loop bg --wait -- <cmd>` starts the block and does the same, so a gate is one command: `uta loop bg --wait --name check -- make check`.
+`uta loop wait <block-id>` waits for that block's command to exit instead of watching a run. It prints the last 20 lines of the block's screen, then closes the block, so no window is left behind on any exit. A passing block prints `<id> exited 0; block closed`. A failing one writes its **full** screen to `<workstation root>/.tmp/loop/gates/<block-id>.log`, closes the block, and prints `<id> exited <n>; block closed; screen saved to <path>` on stderr; the caller already has the exit code and the tail, so the file holds the rest without a finished window on the owner's screen. Either way the exit code is the command's own, as `uta loop heavy` does. When the screen cannot be captured or the file cannot be written, the block stays open and stderr says why (`block kept open: <reason>`), because the file is then the only copy of the evidence. It takes neither `--run` nor `--timeout` (exit `2`). `uta loop bg --wait -- <cmd>` starts the block and does the same, so a gate is one command: `uta loop bg --wait --name check -- make check`.
+
+The gate log lives under the workstation root (`--root`/`UTA_ROOT`, else the nearest root found from the working directory), never under a home directory or `/tmp`, so a run's evidence sits beside its other records and `prune` never has to reason about it.
 
 The exit code comes from the block's process record, not from `rex wait`'s own status: in rex 1.0.1, `rex wait` also returns the child's status, but uses `1` for a block that closed before reporting and `3` for a target it cannot find, which a caller cannot tell from a real exit code.
 
@@ -117,11 +119,16 @@ Closes the blocks this run started that are no longer working. It reads `.tmp/<t
 
 It prints one line per block, `<id> <label> <state>`, then the count: `would close <n> (pass --apply to close)` in the default dry run, or `closed <n>` with `--apply`. A run with no records or nothing settled prints `nothing to close`. It exits 0 when it closed something or had nothing to close, and 2 on a usage error or a rex failure.
 
+With `--run`, a live block whose run-log `dispatch` event is younger than **2 minutes** is listed as `skipped (dispatched <n>s ago)` and left open. A fresh block reports no program status until its agent's first one, so it reads as settled while it is only starting; the age comes from the block's `dispatch` event in `.tmp/<task>/run.jsonl`, and a block whose status is already `finished` is not held back. A skipped row is printed but never counted in the `closed`/`would close` line. `--session` has no run log, so it holds nothing back.
+
+With `--run`, every block `prune --apply` closes also appends a `close` event to `.tmp/<task>/run.jsonl`, through the same helper `kill --run` uses, so `uta loop tick` stops listing the block instead of trusting a board prune has already emptied. The event is written as each close succeeds, so a close that fails part-way leaves the log naming exactly what was closed.
+
 It never closes:
 
 - the lead's own block (`REX_BLOCK`),
 - a block recorded with role `lead`,
 - a block in a working state: `working`, `running`, `blocked`, `error`, or a block with no status yet,
+- with `--run`, a live block the run dispatched less than 2 minutes ago (`skipped (dispatched <n>s ago)`),
 - a window this run did not open: a block whose id is not in `.tmp/<task>/blocks`, or that is not a rex terminal block.
 
 ### `uta loop lane --remove <task> <lane> [--force]`

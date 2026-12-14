@@ -4,6 +4,12 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failing gate closes its block and keeps its screen as a file.** `uta loop bg --wait` and `uta loop wait <block-id>` closed a passing block but left a failing one open with `block kept open: uta loop read …`, so every red gate in a run left a finished window on the owner's screen until the lead pruned it (one run tick closed nine). A non-zero exit now writes the block's full screen to `<workstation root>/.tmp/loop/gates/<block-id>.log`, closes the block, prints `<id> exited <n>; block closed; screen saved to <path>` on stderr, and still returns the command's own exit code; the caller already had the tail, so the file holds the rest. A capture or write that fails keeps the block open and says why, because the file would have been the only copy.
+- **`prune --apply` no longer closes a worker that has just started.** A run that dispatched a block and pruned seconds later closed it while it was still idle, before its agent reported any status (measured 2026-12-14: the lead's `prune --run … --apply` closed the fresh pi block of the first round): an idle fresh block looks settled although it is only starting. With `--run`, a live block whose run-log `dispatch` event is younger than 2 minutes is now listed as `skipped (dispatched <n>s ago)` and left open; a block whose status is already `finished` is not held back.
+- **`prune --run --apply` records what it closed.** Each closed block now appends a `close` event to `.tmp/<task>/run.jsonl`, through the same helper `kill --run` uses, so `tick` stops listing a block the prune emptied from the board and the log names exactly what was closed when a close fails part-way.
+
 ## 0.6.0 — 2026-12-11
 
 ### Changed

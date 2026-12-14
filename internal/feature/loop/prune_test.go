@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
@@ -557,4 +559,193 @@ func TestLaneRemoveCommand(t *testing.T) {
 			t.Fatalf("refused removal appended %d event(s), want 0", len(after)-len(before))
 		}
 	})
+}
+
+// recordDispatch appends a run-log dispatch event, which is what dates a block for prune.
+func recordDispatch(t *testing.T, ws, run, block, lane, role string, at time.Time) {
+	t.Helper()
+	if _, err := looppkg.AppendRecordIfPresent(ws, run, looppkg.RecordEvent{
+		V:     looppkg.RecordVersion,
+		At:    at.UTC().Format("2006-01-02T15:04:05.000Z"),
+		Kind:  looppkg.KindDispatch,
+		Lane:  lane,
+		Role:  role,
+		Model: "-",
+		Block: block,
+		Cwd:   ws,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pruneOneFakeRex answers rex for one recorded block b1 with the given program status.
+func pruneOneFakeRex(status string) *sys.FakeRunner {
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "ls", "--json"),
+		Result: sys.Result{Stdout: `{"blocks":[{"block_id":"b1","label":"uta-go-w1"}]}`},
+	})
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "call", "-b", "b1", "process"),
+		Result: sys.Result{Stdout: `{"last_exit":null,"foreground":{"invoked_path":"/bin/pi","cwd":"/ws"}}`},
+	})
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "call", "-b", "b1", "program_status"),
+		Result: sys.Result{Stdout: status},
+	})
+	fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "close", "b1")})
+	return fake
+}
+
+// dispatchFreshnessCase builds a run that dispatched b1 at dispatchedAt, and asks prune to apply
+// at now.
+type dispatchFreshnessCase struct {
+	name         string
+	dispatchedAt time.Time
+	status       string
+	wantSkipped  bool
+}
+
+// A run that dispatches a block and prunes seconds later must not close it: a fresh block reports
+// nothing until its agent's first status, so it looks settled while it is only starting (measured
+// 2026-12-14: the lead pruned seconds after a dispatch and the idle pi block was closed).
+func TestPruneHoldsAFreshDispatch(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	idleStatus := `{"records":[{"state":"idle"}]}`
+	finishedStatus := `{"records":[{"state":"finished"}]}`
+
+	cases := []dispatchFreshnessCase{
+		{
+			name:         "a block dispatched 30s ago is listed as skipped and left open",
+			dispatchedAt: now.Add(-30 * time.Second),
+			status:       idleStatus,
+			wantSkipped:  true,
+		},
+		{
+			name:         "a block dispatched an hour ago is closed as usual",
+			dispatchedAt: now.Add(-time.Hour),
+			status:       idleStatus,
+		},
+		{
+			name:         "a fresh block whose program finished is closed, because it is not starting",
+			dispatchedAt: now.Add(-30 * time.Second),
+			status:       finishedStatus,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REX_BLOCK", "lead")
+			ws := makeFakeWorkstation(t)
+			if code, _, stderr := runLoopCmd(&cli.Env{RootDir: ws}, "record", "init", "--run", "uta-go", "--goal", "prune a fresh dispatch"); code != 0 || stderr != "" {
+				t.Fatalf("record init: code=%d stderr=%q", code, stderr)
+			}
+			recordDispatch(t, ws, "uta-go", "b1", "w1", "writer-pi", tc.dispatchedAt)
+			if err := looppkg.RecordBlock(ws, "uta-go", looppkg.BlockRecord{
+				ID: "b1", Label: "uta-go-w1", Role: "writer-pi", Model: "-",
+				At: tc.dispatchedAt.UTC().Format("2006-01-02T15:04:05.000Z"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			fake := pruneOneFakeRex(tc.status)
+
+			code, stdout, stderr := runLoopCmd(&cli.Env{
+				Runner:  fake,
+				RootDir: ws,
+				Now:     func() time.Time { return now },
+			}, "prune", "--run", "uta-go", "--apply")
+			if code != cli.ExitOK || stderr != "" {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+
+			closed := slices.Contains(closedIDs(fake.Calls()), "b1")
+			if tc.wantSkipped {
+				if closed {
+					t.Fatal("a block dispatched 30s ago was closed")
+				}
+				if !strings.Contains(stdout, "b1 uta-go-w1 skipped (dispatched 30s ago)") {
+					t.Fatalf("stdout lacks the skip line:\n%s", stdout)
+				}
+				if !strings.Contains(stdout, "nothing to close") {
+					t.Fatalf("a skipped row must not be counted as closed:\n%s", stdout)
+				}
+				return
+			}
+			if !closed {
+				t.Fatalf("the block should have been closed; stdout=%q", stdout)
+			}
+		})
+	}
+}
+
+// A block prune closes must be in the run log, as kill --run records it, so tick and the log
+// agree instead of tick still listing a block the lead's prune emptied from the board.
+func TestPruneRecordsClosesInTheRunLog(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	if code, _, stderr := runLoopCmd(&cli.Env{RootDir: ws}, "record", "init", "--run", "uta-go", "--goal", "prune records its closes"); code != 0 || stderr != "" {
+		t.Fatalf("record init: code=%d stderr=%q", code, stderr)
+	}
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	recordDispatch(t, ws, "uta-go", "b1", "w1", "writer-pi", at)
+	recordDispatch(t, ws, "uta-go", "b2", "w2", "writer-pi", at)
+	for _, rec := range []looppkg.BlockRecord{
+		{ID: "b1", Label: "uta-go-w1", Role: "writer-pi", Model: "-", At: "2026-12-14T09:00:00.000Z"},
+		{ID: "b2", Label: "uta-go-w2", Role: "writer-pi", Model: "-", At: "2026-12-14T09:00:00.000Z"},
+	} {
+		if err := looppkg.RecordBlock(ws, "uta-go", rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	doneStatus := `{"records":[{"state":"done","app":"pi"}]}`
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "ls", "--json"),
+		Result: sys.Result{Stdout: `{"blocks":[{"block_id":"b1","label":"uta-go-w1"},{"block_id":"b2","label":"uta-go-w2"}]}`},
+	})
+	for _, id := range []string{"b1", "b2"} {
+		fake.Add(sys.Stub{
+			Match:  sys.OnCommand("rex", "block", "call", "-b", id, "process"),
+			Result: sys.Result{Stdout: `{"last_exit":null,"foreground":{"invoked_path":"/bin/pi","cwd":"/ws"}}`},
+		})
+		fake.Add(sys.Stub{
+			Match:  sys.OnCommand("rex", "block", "call", "-b", id, "program_status"),
+			Result: sys.Result{Stdout: doneStatus},
+		})
+		fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "close", id)})
+	}
+
+	code, stdout, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "prune", "--run", "uta-go", "--apply")
+	if code != cli.ExitOK || stderr != "" {
+		t.Fatalf("prune: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "closed 2") {
+		t.Fatalf("stdout = %q, want closed 2", stdout)
+	}
+
+	jsonlPath, _ := looppkg.RecordPaths(ws, "uta-go")
+	events, err := looppkg.ReadRecordLog(jsonlPath)
+	if err != nil {
+		t.Fatalf("read run log: %v", err)
+	}
+	var closedBlocksInLog []string
+	for _, ev := range events {
+		if ev.Kind == looppkg.KindClose {
+			closedBlocksInLog = append(closedBlocksInLog, ev.Block)
+		}
+	}
+	if !slices.Equal(closedBlocksInLog, []string{"b1", "b2"}) {
+		t.Fatalf("close events = %v, want b1 and b2", closedBlocksInLog)
+	}
+
+	tickCode, tickOut, tickErr := runLoopCmd(&cli.Env{RootDir: ws}, "tick", "--run", "uta-go")
+	if tickCode != cli.ExitOK || tickErr != "" {
+		t.Fatalf("tick: code=%d stderr=%q", tickCode, tickErr)
+	}
+	for _, gone := range []string{"b1", "b2"} {
+		if strings.Contains(tickOut, gone) {
+			t.Fatalf("tick still lists %s after prune closed it:\n%s", gone, tickOut)
+		}
+	}
 }
