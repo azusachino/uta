@@ -194,6 +194,195 @@ func TestKillRunRecordsAnAlreadyClosedBlock(t *testing.T) {
 	}
 }
 
+// writeRunEvents marshals events into the initial contents of a run.jsonl.
+func writeRunEvents(t *testing.T, jsonlPath string, events []looppkg.RecordEvent) {
+	t.Helper()
+	var lines []string
+	for _, ev := range events {
+		line, err := looppkg.MarshalRecordEvent(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, line)
+	}
+	if err := os.MkdirAll(filepath.Dir(jsonlPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jsonlPath, []byte(strings.Join(lines, "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appendRunEvent marshals one event and appends it to an existing run.jsonl.
+func appendRunEvent(t *testing.T, jsonlPath string, ev looppkg.RecordEvent) {
+	t.Helper()
+	line, err := looppkg.MarshalRecordEvent(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(jsonlPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordedCloses returns the block IDs of the close events in the run log.
+func recordedCloses(t *testing.T, jsonlPath string) []string {
+	t.Helper()
+	events, err := looppkg.ReadRecordLog(jsonlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var closes []string
+	for _, ev := range events {
+		if ev.Kind == looppkg.KindClose {
+			closes = append(closes, ev.Block)
+		}
+	}
+	return closes
+}
+
+// azusachino/uta#34: two dispatches under one lane name in a run must produce two close
+// events keyed by the two block IDs, not by the reused name.
+func TestKillReusedLaneRecordsEachDispatchedBlock(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	runDir := filepath.Join(ws, ".tmp", "r4")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "blocks"), []byte("block:1 r4-w1 writer m 2026-12-01T09:00:00.000Z\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jsonlPath, _ := looppkg.RecordPaths(ws, "r4")
+	writeRunEvents(t, jsonlPath, []looppkg.RecordEvent{
+		{V: 1, At: "2026-12-01T09:00:00Z", Kind: looppkg.KindRun, Run: "r4"},
+		{V: 1, At: "2026-12-01T09:00:02Z", Kind: looppkg.KindDispatch, Lane: "w1", Role: "writer", Model: "m", Block: "block:1"},
+	})
+
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "close", "r4-w1"), Result: sys.Result{}})
+	env := func() *cli.Env { return &cli.Env{Runner: fake, RootDir: ws} }
+
+	if code, _, errOut := runLoopCmd(env(), "kill", "r4-w1", "--run", "r4"); code != 0 {
+		t.Fatalf("first kill: code=%d err=%q", code, errOut)
+	}
+
+	// The lane is dispatched again under the same name: a second ledger row and dispatch event.
+	f, err := os.OpenFile(filepath.Join(runDir, "blocks"), os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("block:2 r4-w1 writer m 2026-12-01T09:05:00.000Z\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	appendRunEvent(t, jsonlPath, looppkg.RecordEvent{V: 1, At: "2026-12-01T09:05:02Z", Kind: looppkg.KindDispatch, Lane: "w1", Role: "writer", Model: "m", Block: "block:2"})
+
+	if code, _, errOut := runLoopCmd(env(), "kill", "r4-w1", "--run", "r4"); code != 0 {
+		t.Fatalf("second kill: code=%d err=%q", code, errOut)
+	}
+
+	closes := recordedCloses(t, jsonlPath)
+	if len(closes) != 2 || closes[0] != "block:1" || closes[1] != "block:2" {
+		t.Fatalf("close events keyed %v, want one per dispatched block id [block:1 block:2]", closes)
+	}
+	code, out, _ := runLoopCmd(env(), "tick", "--run", "r4")
+	if code != 0 || !strings.Contains(out, "working blocks: none") {
+		t.Fatalf("tick after both kills: code=%d out=%q", code, out)
+	}
+}
+
+// azusachino/uta#34: a kill by name whose block rex no longer lists records the block ID from
+// the run log's latest dispatch with that name, so tick stops listing the block.
+func TestKillByNameRecordsLatestDispatchedBlock(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	runDir := filepath.Join(ws, ".tmp", "r5")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The name was reused, so the ledger carries two rows under one label and resolves to none.
+	if err := os.WriteFile(filepath.Join(runDir, "blocks"), []byte("block:1 r5-w1 writer m 2026-12-01T09:00:00.000Z\nblock:2 r5-w1 writer m 2026-12-01T09:05:00.000Z\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jsonlPath, _ := looppkg.RecordPaths(ws, "r5")
+	writeRunEvents(t, jsonlPath, []looppkg.RecordEvent{
+		{V: 1, At: "2026-12-01T09:00:00Z", Kind: looppkg.KindRun, Run: "r5"},
+		{V: 1, At: "2026-12-01T09:00:02Z", Kind: looppkg.KindDispatch, Lane: "w1", Role: "writer", Model: "m", Block: "block:1"},
+		{V: 1, At: "2026-12-01T09:05:02Z", Kind: looppkg.KindDispatch, Lane: "w1", Role: "writer", Model: "m", Block: "block:2"},
+		{V: 1, At: "2026-12-01T09:06:00Z", Kind: looppkg.KindClose, Block: "block:1"},
+	})
+
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "close", "r5-w1"),
+		Result: sys.Result{ExitCode: 3, Stderr: `Error: block target "r5-w1" not found`},
+	})
+	env := func() *cli.Env { return &cli.Env{Runner: fake, RootDir: ws} }
+
+	code, before, _ := runLoopCmd(env(), "tick", "--run", "r5")
+	if code != 0 || !strings.Contains(before, "working blocks: block:2") {
+		t.Fatalf("tick before kill: code=%d out=%q", code, before)
+	}
+	if code, _, errOut := runLoopCmd(env(), "kill", "r5-w1", "--run", "r5"); code != 0 {
+		t.Fatalf("kill --run: code=%d err=%q", code, errOut)
+	}
+
+	closes := recordedCloses(t, jsonlPath)
+	if len(closes) != 2 || closes[1] != "block:2" {
+		t.Fatalf("close events keyed %v, want the second keyed by the latest dispatched block id block:2", closes)
+	}
+	code, after, _ := runLoopCmd(env(), "tick", "--run", "r5")
+	if code != 0 || !strings.Contains(after, "working blocks: none") {
+		t.Fatalf("tick after kill --run: code=%d out=%q", code, after)
+	}
+}
+
+// azusachino/uta#34: closing an already-closed block is a no-op: no second event, no error.
+func TestKillRepeatedCloseIsANoOp(t *testing.T) {
+	t.Setenv("REX_BLOCK", "lead")
+	ws := makeFakeWorkstation(t)
+	jsonlPath, _ := looppkg.RecordPaths(ws, "r6")
+	writeRunEvents(t, jsonlPath, []looppkg.RecordEvent{
+		{V: 1, At: "2026-12-01T09:00:00Z", Kind: looppkg.KindRun, Run: "r6"},
+		{V: 1, At: "2026-12-01T09:00:02Z", Kind: looppkg.KindDispatch, Lane: "v1", Role: "verifier", Model: "m", Block: "block:9"},
+	})
+
+	fake := &sys.FakeRunner{}
+	fake.Add(sys.Stub{
+		Match:  sys.OnCommand("rex", "block", "close", "r6-v1"),
+		Result: sys.Result{ExitCode: 3, Stderr: `Error: block target "r6-v1" not found`},
+	})
+	env := func() *cli.Env { return &cli.Env{Runner: fake, RootDir: ws} }
+
+	if code, _, errOut := runLoopCmd(env(), "kill", "r6-v1", "--run", "r6"); code != 0 {
+		t.Fatalf("first kill: code=%d err=%q", code, errOut)
+	}
+	code, _, errOut := runLoopCmd(env(), "kill", "r6-v1", "--run", "r6")
+	if code != 0 {
+		t.Fatalf("repeated kill: code=%d err=%q", code, errOut)
+	}
+	if strings.Contains(errOut, "kill-record-failed") {
+		t.Fatalf("repeated kill must not report a record failure: err=%q", errOut)
+	}
+
+	closes := recordedCloses(t, jsonlPath)
+	if len(closes) != 1 || closes[0] != "block:9" {
+		t.Fatalf("close events keyed %v, want exactly one keyed block:9", closes)
+	}
+	code, out, _ := runLoopCmd(env(), "tick", "--run", "r6")
+	if code != 0 || !strings.Contains(out, "working blocks: none") {
+		t.Fatalf("tick after repeated kill: code=%d out=%q", code, out)
+	}
+}
+
 func TestKillRunWithoutStoreCreatesNothing(t *testing.T) {
 	t.Setenv("REX_BLOCK", "lead")
 	ws := makeFakeWorkstation(t)
