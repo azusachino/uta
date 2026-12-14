@@ -160,7 +160,8 @@ func talkCommand(env *cli.Env, verb, short string) *cobra.Command {
 const rexExitNotFound = 3
 
 // recordBlockClose appends a `close` event so `uta loop tick` stops listing a block the lead killed.
-// It is a no-op without --run, and without a working run store it creates nothing.
+// It is a no-op without --run, without a working run store, and for a block whose close the
+// run log already records (azusachino/uta#34).
 func recordBlockClose(env *cli.Env, runSlug, target string) error {
 	if runSlug == "" {
 		return nil
@@ -169,10 +170,13 @@ func recordBlockClose(env *cli.Env, runSlug, target string) error {
 	if root == "" {
 		return nil
 	}
-	block := target
-	if blocks, ok := looppkg.ReadBlocks(root, runSlug); ok {
-		if rec, _, found := looppkg.ResolveBlock(blocks, target); found {
-			block = rec.ID
+	block := resolveCloseBlock(root, runSlug, target)
+	jsonlPath, _ := looppkg.RecordPaths(root, runSlug)
+	if events, err := looppkg.ReadRecordLog(jsonlPath); err == nil {
+		for _, ev := range events {
+			if ev.Kind == looppkg.KindClose && ev.Block == block {
+				return nil
+			}
 		}
 	}
 	at := env.Clock().UTC().Format("2006-01-02T15:04:05.000Z")
@@ -185,6 +189,31 @@ func recordBlockClose(env *cli.Env, runSlug, target string) error {
 		fmt.Fprintf(env.Stderr, "loop:kill-record-failed: %v\n", err)
 	}
 	return nil
+}
+
+// resolveCloseBlock resolves a kill target to the block ID the run log should record: the
+// ledger's match first, then the run log's latest dispatch with that name, then the target
+// itself. A reused lane name leaves several ledger rows under one label, so the dispatch
+// events are what still knows which block the run dispatched last (azusachino/uta#34).
+func resolveCloseBlock(root, runSlug, target string) string {
+	if blocks, ok := looppkg.ReadBlocks(root, runSlug); ok {
+		if rec, _, found := looppkg.ResolveBlock(blocks, target); found {
+			return rec.ID
+		}
+	}
+	jsonlPath, _ := looppkg.RecordPaths(root, runSlug)
+	if events, err := looppkg.ReadRecordLog(jsonlPath); err == nil {
+		for i := len(events) - 1; i >= 0; i-- {
+			ev := events[i]
+			if ev.Kind != looppkg.KindDispatch || ev.Block == "" {
+				continue
+			}
+			if ev.Block == target || ev.Lane == target || runSlug+"-"+ev.Lane == target {
+				return ev.Block
+			}
+		}
+	}
+	return target
 }
 
 func knownAgentName(invokedPath string) string {
