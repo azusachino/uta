@@ -2,6 +2,8 @@ package loop_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -109,14 +111,14 @@ func TestPruneNeedsExactlyOneOfRunOrSession(t *testing.T) {
 	}
 }
 
-// wait <block-id> settles one block the way bg --wait does.
+// wait <block-id> settles one block the way bg --wait does: a failing block keeps its screen in
+// a file and closes too, so no window is left behind.
 func TestWaitBlockID(t *testing.T) {
 	for _, tc := range []struct {
-		exit      string
-		wantCode  int
-		wantClose bool
+		exit     string
+		wantCode int
 	}{
-		{exit: "0", wantCode: 0, wantClose: true},
+		{exit: "0", wantCode: 0},
 		{exit: "4", wantCode: 4},
 	} {
 		t.Run("exit "+tc.exit, func(t *testing.T) {
@@ -127,11 +129,25 @@ func TestWaitBlockID(t *testing.T) {
 			if code != tc.wantCode {
 				t.Fatalf("code = %d, want %d; stderr=%q", code, tc.wantCode, stderr)
 			}
-			if closed := len(closedBlocks(fake.Calls())) == 1; closed != tc.wantClose {
-				t.Fatalf("closed = %v, want %v", closed, tc.wantClose)
+			if got := closedBlocks(fake.Calls()); !slices.Equal(got, []string{"block:42"}) {
+				t.Fatalf("closed = %v, want block:42 closed on exit %s", got, tc.exit)
 			}
-			if !tc.wantClose && !strings.Contains(stderr, "kept open") {
-				t.Fatalf("stderr = %q", stderr)
+			logPath := filepath.Join(ws, ".tmp", "loop", "gates", "block:42.log")
+			if tc.exit == "0" {
+				if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+					t.Fatalf("a passing block saved a gate log: %v", err)
+				}
+				return
+			}
+			if !strings.Contains(stderr, "exited 4; block closed; screen saved to "+logPath) {
+				t.Fatalf("stderr = %q, want the exit, the close and %s", stderr, logPath)
+			}
+			saved, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("read saved screen: %v", err)
+			}
+			if string(saved) != "ok\n" {
+				t.Fatalf("saved screen = %q, want the block's full screen", saved)
 			}
 		})
 	}

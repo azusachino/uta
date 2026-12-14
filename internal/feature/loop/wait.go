@@ -69,9 +69,13 @@ func waitCommand(env *cli.Env) *cobra.Command {
 		Long: `Wait for the next watched block to stop working or a check-in timeout.
 
 With a block ID, wait instead for that block's command to exit, as bg --wait does:
-print the last lines of its screen, close the block when the command exited 0,
-keep a failing block open, and exit with the command's own code. A block wait
-takes neither --run nor --timeout.`,
+print the last lines of its screen, then close the block. A passing block prints
+<id> exited 0; block closed. A failing one keeps its full screen in
+<root>/.tmp/loop/gates/<block-id>.log, closes the block and prints
+<id> exited <n>; block closed; screen saved to <path> on stderr, so no window
+is left behind; when the screen cannot be captured or saved the block stays open
+and says why. Either way it exits with the command's own code. A block wait takes
+neither --run nor --timeout.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if len(args) == 1 {

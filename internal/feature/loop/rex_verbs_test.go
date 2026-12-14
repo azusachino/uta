@@ -239,16 +239,16 @@ func TestBgAndTabNamingCLI(t *testing.T) {
 		}
 	})
 
-	// bg --wait (azusachino/uta#12): the exit code is the command's own; a passing block closes,
-	// a failing one stays open for inspection.
+	// bg --wait (azusachino/uta#12): the exit code is the command's own, and no window is left
+	// behind on any exit. A passing block closes; a failing one keeps its full screen in
+	// .tmp/loop/gates/, closes too, and names the file on stderr.
 	for _, tc := range []struct {
-		name      string
-		exit      int
-		waitErr   error
-		wantClose bool
+		name    string
+		exit    int
+		waitErr error
 	}{
-		{name: "bg --wait closes a block whose command exits 0", exit: 0, wantClose: true},
-		{name: "bg --wait keeps a failing block open and exits with its code", exit: 5, waitErr: &sys.ExitError{Name: "rex", ExitCode: 5}},
+		{name: "bg --wait closes a block whose command exits 0", exit: 0},
+		{name: "bg --wait saves a failing block's screen, closes it, and exits with its code", exit: 5, waitErr: &sys.ExitError{Name: "rex", ExitCode: 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("REX_BLOCK", "lead")
@@ -269,7 +269,7 @@ func TestBgAndTabNamingCLI(t *testing.T) {
 			})
 			fake.Add(sys.Stub{Match: sys.OnCommand("rex", "block", "close", "block:42")})
 
-			code, stdout, _ := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--wait", "--name", "check", "--", "make", "check")
+			code, stdout, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--wait", "--name", "check", "--", "make", "check")
 			if code != tc.exit {
 				t.Fatalf("code = %d, want %d", code, tc.exit)
 			}
@@ -282,11 +282,67 @@ func TestBgAndTabNamingCLI(t *testing.T) {
 					closed = true
 				}
 			}
-			if closed != tc.wantClose {
-				t.Fatalf("closed = %v, want %v", closed, tc.wantClose)
+			if !closed {
+				t.Fatal("the block stayed open on exit", tc.exit)
+			}
+			logPath := filepath.Join(ws, ".tmp", "loop", "gates", "block:42.log")
+			if tc.exit == 0 {
+				if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+					t.Fatalf("a passing block saved a gate log: %v", err)
+				}
+				if !strings.Contains(stdout, "block:42 exited 0; block closed") {
+					t.Fatalf("stdout = %q, want the close line", stdout)
+				}
+				return
+			}
+			want := "block:42 exited 5; block closed; screen saved to " + logPath
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr = %q, want %q", stderr, want)
+			}
+			saved, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("read saved screen: %v", err)
+			}
+			if string(saved) != "kb: 433 document(s) conform\n" {
+				t.Fatalf("saved screen = %q, want the block's full screen", saved)
 			}
 		})
 	}
+
+	// A capture that fails leaves nothing on disk, so the block must stay open: closing it would
+	// destroy the only copy of the failing screen.
+	t.Run("bg --wait keeps a block open when its screen cannot be captured", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", "lead")
+		ws := makeFakeWorkstation(t)
+		fake := &sys.FakeRunner{}
+		fake.Add(sys.Stub{
+			Match:  func(c sys.Cmd) bool { return c.Name == "rex" && len(c.Args) > 0 && c.Args[0] == "run" },
+			Result: sys.Result{Stdout: `{"block_ids":["block:42"]}`},
+		})
+		fake.Add(sys.Stub{Match: sys.OnCommand("rex", "wait", "block:42"), Err: &sys.ExitError{Name: "rex", ExitCode: 5}})
+		fake.Add(sys.Stub{
+			Match:  sys.OnCommand("rex", "block", "call", "-b", "block:42", "process"),
+			Result: sys.Result{Stdout: `{"last_exit":{"exit_code":5}}`},
+		})
+		fake.Add(sys.Stub{
+			Match:  sys.OnCommand("rex", "capture", "-b", "block:42", "--trim", "--unwrap"),
+			Err:    &sys.ExitError{Name: "rex", ExitCode: 1},
+			Result: sys.Result{ExitCode: 1},
+		})
+
+		code, _, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "bg", "--wait", "--name", "check", "--", "make", "check")
+		if code != 5 {
+			t.Fatalf("code = %d, want the command's own 5", code)
+		}
+		for _, c := range fake.Calls() {
+			if len(c.Args) >= 3 && slices.Equal(c.Args[:2], []string{"block", "close"}) {
+				t.Fatalf("the block was closed with no saved screen: %v", c.Args)
+			}
+		}
+		if !strings.Contains(stderr, "block:42 exited 5; block kept open: screen capture failed") {
+			t.Fatalf("stderr = %q, want the capture failure and the open block", stderr)
+		}
+	})
 
 	t.Run("bg without --wait neither waits nor closes", func(t *testing.T) {
 		t.Setenv("REX_BLOCK", "lead")
