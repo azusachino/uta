@@ -117,7 +117,7 @@ func TestHeavyCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("returns exit 3 when lock is held by a live pid", func(t *testing.T) {
+	t.Run("returns exit 3 with --no-wait when the lock is held by a live pid", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		lockPath := loop.LockPath(home)
@@ -132,7 +132,7 @@ func TestHeavyCommand(t *testing.T) {
 		}
 		defer release()
 
-		code, _, stderr := runLoopCmd(&cli.Env{}, "heavy", "--", "echo", "hi")
+		code, _, stderr := runLoopCmd(&cli.Env{}, "heavy", "--no-wait", "--", "echo", "hi")
 		if code != cli.ExitStop || !strings.Contains(stderr, "heavy is held by pid") {
 			t.Fatalf("code=%d stderr=%q", code, stderr)
 		}
