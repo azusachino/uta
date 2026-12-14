@@ -4,6 +4,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- **`uta loop heavy` waits its turn instead of failing a gate.** When another live process held the lock, `heavy` printed `heavy is held by pid …` and exited `3` at once, so four lanes running gates collected exit `3` again and again, one verifier spent twenty minutes hand-polling another worker's pid, and one writer wrapped its gate in its own retry loop that also retried a real failure for forty minutes (measured 2026-12-14 in run `iroha-improve`). `heavy` now prints `heavy: waiting for pid <pid> (<command>, held since <iso>)` once on stderr, retries every `500ms`, and runs as soon as the lock frees — one queue replaces every worker's retry loop. `--wait-timeout` (default `45m`) bounds the wait and then exits `3` with the holder named, `--no-wait` keeps the immediate exit `3` for a caller that wants it, and `ctrl-c`/`SIGTERM` while waiting exits `130` without taking the lock. A holder that dies still releases the kernel lock, so a stale payload never makes a caller wait.
+
 ### Fixed
 
 - **A failing gate closes its block and keeps its screen as a file.** `uta loop bg --wait` and `uta loop wait <block-id>` closed a passing block but left a failing one open with `block kept open: uta loop read …`, so every red gate in a run left a finished window on the owner's screen until the lead pruned it (one run tick closed nine). A non-zero exit now writes the block's full screen to `<workstation root>/.tmp/loop/gates/<block-id>.log`, closes the block, prints `<id> exited <n>; block closed; screen saved to <path>` on stderr, and still returns the command's own exit code; the caller already had the tail, so the file holds the rest. A capture or write that fails keeps the block open and says why, because the file would have been the only copy.
