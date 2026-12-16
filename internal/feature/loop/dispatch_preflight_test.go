@@ -63,7 +63,11 @@ func writeReviewerFixture(t *testing.T, ws, command string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	content := fmt.Sprintf("---\nname: reviewer\ncommand: %s\nreviews: writer\n---\n\nReview carefully.\n", command)
+	cliName := looppkg.CliOf(command)
+	if cliName == "" {
+		cliName = "default"
+	}
+	content := fmt.Sprintf("---\nname: reviewer\ndefault: %s\nreviews: writer\nrunners:\n  %s:\n    command: %q\n---\n\nReview carefully.\n", cliName, cliName, command)
 	if err := os.WriteFile(filepath.Join(dir, "reviewer.md"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

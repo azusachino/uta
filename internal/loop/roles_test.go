@@ -15,9 +15,9 @@ func TestRoles(t *testing.T) {
 	// TS: autoloop-board.test.ts :: "every role template launches with its first message in argv"
 	t.Run("every role template launches with its first message in argv", func(t *testing.T) {
 		fixtures := []string{
-			"---\nname: writer\ncommand: agy --mode auto --model gemini-4-hydrogen-medium\n---\nWrite code.",
-			"---\nname: verifier\ncommand: fish -c \"pi --tools read,grep,find,ls,bash --model gateway/opencode-go/deepseek-v4.1-flash\"\n---\nVerify.",
-			"---\nname: reader\ncommand: claude --permission-mode auto --model haiku\n---\nRead.",
+			"---\nname: writer\nrunners:\n  agy:\n    mode: auto\n    model: gemini-4-hydrogen-medium\n---\nWrite code.",
+			"---\nname: verifier\nrunners:\n  pi:\n    tools: read,grep,find,ls,bash\n    model: gateway/opencode-go/deepseek-v4.1-flash\n---\nVerify.",
+			"---\nname: reader\nrunners:\n  claude:\n    permission-mode: auto\n    model: haiku\n---\nRead.",
 		}
 		for _, raw := range fixtures {
 			tpl, err := loop.ParseTemplate(raw)
@@ -81,11 +81,11 @@ func TestRoles(t *testing.T) {
 	})
 
 	t.Run("role frontmatter block key and prose role detection", func(t *testing.T) {
-		tpl, err := loop.ParseTemplate("---\nname: slicer\ncommand: claude --permission-mode auto --model sonnet\nblock: prose\n---\nSlice.")
+		tpl, err := loop.ParseTemplate("---\nname: slicer\nrunners:\n  claude:\n    permission-mode: auto\n    model: sonnet\nblock: prose\n---\nSlice.")
 		if err != nil || tpl.Block != "prose" {
 			t.Fatalf("expected block=prose, got %+v err=%v", tpl, err)
 		}
-		if _, err := loop.ParseTemplate("---\nname: bad\ncommand: claude\nblock: bogus\n---\nBody"); err == nil {
+		if _, err := loop.ParseTemplate("---\nname: bad\nrunners:\n  claude:\n    model: sonnet\nblock: bogus\n---\nBody"); err == nil {
 			t.Fatal("expected invalid block error")
 		}
 
@@ -94,10 +94,10 @@ func TestRoles(t *testing.T) {
 		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(agentsDir, "slicer.md"), []byte("---\nname: slicer\ncommand: claude --model sonnet\nblock: prose\n---\nSlice."), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(agentsDir, "slicer.md"), []byte("---\nname: slicer\nrunners:\n  claude:\n    model: sonnet\nblock: prose\n---\nSlice."), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(agentsDir, "writer.md"), []byte("---\nname: writer\ncommand: agy --model m\nblock: receipt\n---\nWrite."), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(agentsDir, "writer.md"), []byte("---\nname: writer\nrunners:\n  agy:\n    model: m\nblock: receipt\n---\nWrite."), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if !loop.IsProseRole(ws, "slicer") {
@@ -362,16 +362,9 @@ Write carefully.`
 		t.Fatalf("expected missing default error, got %v", err)
 	}
 
-	// Legacy command template with --effort and --cli checks.
-	legacy, err := loop.ParseTemplate("---\nname: old\ncommand: claude --permission-mode auto --model sonnet\n---\nBody")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := legacy.Resolve(loop.ResolveOptions{Runner: "claude", Effort: "high"}); err != nil || got != "claude --permission-mode auto --model sonnet --effort high" {
-		t.Fatalf("legacy resolve = %q, err=%v", got, err)
-	}
-	if _, err := legacy.Resolve(loop.ResolveOptions{Runner: "pi"}); err == nil || !strings.Contains(err.Error(), "no runner") {
-		t.Fatalf("expected legacy runner mismatch error, got %v", err)
+	// Legacy top-level command: without runners: is rejected.
+	if _, err := loop.ParseTemplate("---\nname: old\ncommand: claude --permission-mode auto --model sonnet\n---\nBody"); err == nil || !strings.Contains(err.Error(), "no frontmatter runners") {
+		t.Fatalf("expected legacy command rejection, got %v", err)
 	}
 }
 

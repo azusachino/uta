@@ -56,23 +56,22 @@ var validTemplateBlocks = map[string]bool{
 	"prose":   true,
 }
 
-// ParseTemplate extracts frontmatter `command:` and optional `block:` (via YAML) and body from a role template markdown file.
+// ParseTemplate extracts frontmatter `runners:` (and optional `default:`, `block:`, `reviews:`) and body from a role template markdown file.
 func ParseTemplate(text string) (Template, error) {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	if !strings.HasPrefix(normalized, "---\n") {
-		return Template{}, errors.New("template has no frontmatter command")
+		return Template{}, errors.New("template has no frontmatter runners")
 	}
 	rest := normalized[len("---\n"):]
 	end := strings.Index(rest, "\n---")
 	if end < 0 {
-		return Template{}, errors.New("template has no frontmatter command")
+		return Template{}, errors.New("template has no frontmatter runners")
 	}
 	fmText := rest[:end]
 	bodyText := rest[end+len("\n---"):]
 	bodyText = strings.TrimPrefix(bodyText, "\n")
 
 	var fm struct {
-		Command string                `yaml:"command"`
 		Default string                `yaml:"default"`
 		Runners map[string]RunnerSpec `yaml:"runners"`
 		Block   string                `yaml:"block"`
@@ -92,33 +91,30 @@ func ParseTemplate(text string) (Template, error) {
 		}
 	}
 
-	cmd := strings.TrimSpace(fm.Command)
+	if len(fm.Runners) == 0 {
+		return Template{}, errors.New("template has no frontmatter runners")
+	}
 	def := strings.TrimSpace(fm.Default)
-	if len(fm.Runners) > 0 {
-		if def == "" {
-			if len(fm.Runners) == 1 {
-				for k := range fm.Runners {
-					def = k
-				}
-			} else {
-				return Template{}, errors.New("template has multiple runners and no default")
+	if def == "" {
+		if len(fm.Runners) == 1 {
+			for k := range fm.Runners {
+				def = k
 			}
+		} else {
+			return Template{}, errors.New("template has multiple runners and no default")
 		}
-		if _, ok := fm.Runners[def]; !ok {
-			return Template{}, fmt.Errorf("template default runner %q not found in runners", def)
+	}
+	if _, ok := fm.Runners[def]; !ok {
+		return Template{}, fmt.Errorf("template default runner %q not found in runners", def)
+	}
+	for k, spec := range fm.Runners {
+		if _, err := renderRunner(k, spec); err != nil {
+			return Template{}, fmt.Errorf("runner %q: %w", k, err)
 		}
-		for k, spec := range fm.Runners {
-			if _, err := renderRunner(k, spec); err != nil {
-				return Template{}, fmt.Errorf("runner %q: %w", k, err)
-			}
-		}
-		rendered, err := renderRunner(def, fm.Runners[def])
-		if err != nil {
-			return Template{}, fmt.Errorf("runner %q: %w", def, err)
-		}
-		cmd = rendered
-	} else if cmd == "" {
-		return Template{}, errors.New("template has no frontmatter command or runners")
+	}
+	cmd, err := renderRunner(def, fm.Runners[def])
+	if err != nil {
+		return Template{}, fmt.Errorf("runner %q: %w", def, err)
 	}
 	return Template{
 		Command: cmd,
@@ -136,35 +132,28 @@ func (t Template) Resolve(opts ResolveOptions) (string, error) {
 	model := strings.TrimSpace(opts.Model)
 	effort := strings.TrimSpace(opts.Effort)
 
-	if len(t.Runners) > 0 {
-		if runnerKey == "" {
-			runnerKey = t.Default
-		}
-		spec, ok := t.Runners[runnerKey]
-		if !ok {
-			keys := make([]string, 0, len(t.Runners))
-			for k := range t.Runners {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			return "", fmt.Errorf("template has no runner %q (available: %s)", runnerKey, strings.Join(keys, ", "))
-		}
-		if strings.TrimSpace(spec.Command) != "" {
-			return applyCommandOverrides(strings.TrimSpace(spec.Command), model, effort)
-		}
-		if model != "" {
-			spec.Model = model
-		}
-		if effort != "" {
-			spec.Effort = effort
-		}
-		return renderRunner(runnerKey, spec)
+	if runnerKey == "" {
+		runnerKey = t.Default
 	}
-
-	if runnerKey != "" && runnerKey != CliOf(t.Command) {
-		return "", fmt.Errorf("template has only %s, no runner %q", CliOf(t.Command), runnerKey)
+	spec, ok := t.Runners[runnerKey]
+	if !ok {
+		keys := make([]string, 0, len(t.Runners))
+		for k := range t.Runners {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return "", fmt.Errorf("template has no runner %q (available: %s)", runnerKey, strings.Join(keys, ", "))
 	}
-	return applyCommandOverrides(t.Command, model, effort)
+	if strings.TrimSpace(spec.Command) != "" {
+		return applyCommandOverrides(strings.TrimSpace(spec.Command), model, effort)
+	}
+	if model != "" {
+		spec.Model = model
+	}
+	if effort != "" {
+		spec.Effort = effort
+	}
+	return renderRunner(runnerKey, spec)
 }
 
 func applyCommandOverrides(command, model, effort string) (string, error) {

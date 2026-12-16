@@ -45,7 +45,11 @@ func writeRoleFixture(t *testing.T, ws, name, command, body string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	content := fmt.Sprintf("---\nname: %s\ncommand: %s\n---\n\n%s\n", name, command, body)
+	cliName := looppkg.CliOf(command)
+	if cliName == "" {
+		cliName = "default"
+	}
+	content := fmt.Sprintf("---\nname: %s\ndefault: %s\nrunners:\n  %s:\n    command: %q\n---\n\n%s\n", name, cliName, cliName, command, body)
 	if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
