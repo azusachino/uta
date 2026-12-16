@@ -1244,4 +1244,64 @@ func TestDispatchRecordsRunJSONL(t *testing.T) {
 			t.Fatalf("blocks = %+v, ok=%v", blocks, ok)
 		}
 	})
+
+	t.Run("dispatch selects runner with --cli and overrides --model and --effort", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", "lead")
+		ws := makeFakeWorkstation(t)
+		roleBody := `---
+name: writer
+default: agy
+runners:
+  agy:
+    model: gemini-4-hydrogen-medium
+    mode: auto
+  pi:
+    model: magpie/opencode-go/deepseek-v4.1-flash
+---
+Write cleanly.`
+		if err := os.MkdirAll(filepath.Join(ws, ".agents", "agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".agents", "agents", "writer.md"), []byte(roleBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var runArgs []string
+		fake := newFakeRex("block:40")
+		baseHandler := fake.Handler
+		fake.Handler = func(ctx context.Context, cmd sys.Cmd) (sys.Result, error) {
+			if cmd.Name == "rex" && len(cmd.Args) > 0 && cmd.Args[0] == "run" {
+				runArgs = slices.Clone(cmd.Args)
+			}
+			if baseHandler != nil {
+				return baseHandler(ctx, cmd)
+			}
+			return sys.Result{}, nil
+		}
+
+		code, stdout, stderr := runLoopCmd(&cli.Env{
+			Runner:  fake,
+			RootDir: ws,
+			Now:     func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) },
+		}, "dispatch", "writer", "implement slice", "--run", "r-map", "--name", "w1", "--cwd", ws, "--cli", "pi", "--model", "magpie/opencode-go/glm-5.3-flash", "--effort", "high")
+		if code != 0 {
+			t.Fatalf("dispatch: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "cli pi, model magpie/opencode-go/glm-5.3-flash, effort high") {
+			t.Fatalf("stdout = %q, want cli/model/effort note", stdout)
+		}
+		joined := strings.Join(runArgs, " ")
+		for _, want := range []string{"pi --model magpie/opencode-go/glm-5.3-flash --thinking high", "implement slice"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("rex run argv = %q, want %q", joined, want)
+			}
+		}
+
+		// Unknown --cli exits with usage code 2.
+		code, _, stderr = runLoopCmd(&cli.Env{Runner: fake, RootDir: ws},
+			"dispatch", "writer", "implement slice", "--run", "r-map", "--name", "w2", "--cwd", ws, "--cli", "bogus")
+		if code != cli.ExitUsage || !strings.Contains(stderr, "available: agy, pi") {
+			t.Fatalf("unknown --cli: code=%d stderr=%q", code, stderr)
+		}
+	})
 }

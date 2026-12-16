@@ -282,3 +282,137 @@ func TestWithModelRefusesAnotherFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnersMapAndResolve(t *testing.T) {
+	raw := `---
+name: writer
+description: Implement one bounded slice.
+default: agy
+runners:
+  agy:
+    model: gemini-4-hydrogen-medium
+    mode: auto
+  pi:
+    model: magpie/opencode-go/deepseek-v4.1-flash
+  claude:
+    model: haiku
+    effort: medium
+    permission-mode: auto
+    disallowed-tools: NotebookEdit
+---
+# Writer
+
+Write carefully.`
+
+	tpl, err := loop.ParseTemplate(raw)
+	if err != nil {
+		t.Fatalf("ParseTemplate: %v", err)
+	}
+	if tpl.Default != "agy" {
+		t.Fatalf("Default = %q, want agy", tpl.Default)
+	}
+	if tpl.Command != "agy --mode auto --model gemini-4-hydrogen-medium" {
+		t.Fatalf("Command = %q", tpl.Command)
+	}
+
+	// Default resolution.
+	cmd, err := tpl.Resolve(loop.ResolveOptions{})
+	if err != nil || cmd != "agy --mode auto --model gemini-4-hydrogen-medium" {
+		t.Fatalf("Resolve default = %q, err=%v", cmd, err)
+	}
+
+	// Switch CLI + override model and effort (pi translates effort to --thinking).
+	cmd, err = tpl.Resolve(loop.ResolveOptions{Runner: "pi", Model: "magpie/opencode-go/glm-5.3-flash", Effort: "high"})
+	if err != nil || cmd != "pi --model magpie/opencode-go/glm-5.3-flash --thinking high" {
+		t.Fatalf("Resolve pi = %q, err=%v", cmd, err)
+	}
+
+	// Claude places variadic --disallowedTools before --model and --effort so LaunchArgv accepts it.
+	cmd, err = tpl.Resolve(loop.ResolveOptions{Runner: "claude", Effort: "high"})
+	if err != nil || cmd != "claude --permission-mode auto --disallowedTools NotebookEdit --model haiku --effort high" {
+		t.Fatalf("Resolve claude = %q, err=%v", cmd, err)
+	}
+	if _, err := loop.LaunchArgv(cmd, "Go."); err != nil {
+		t.Fatalf("LaunchArgv(claude) = %v", err)
+	}
+
+	// Unknown runner lists sorted available runners.
+	if _, err := tpl.Resolve(loop.ResolveOptions{Runner: "codex"}); err == nil || !strings.Contains(err.Error(), "agy, claude, pi") {
+		t.Fatalf("expected available runners error, got %v", err)
+	}
+
+	// Family mismatch refused on override.
+	if _, err := tpl.Resolve(loop.ResolveOptions{Runner: "claude", Model: "gpt-5"}); err == nil || !strings.Contains(err.Error(), "does not switch") {
+		t.Fatalf("expected family mismatch error, got %v", err)
+	}
+
+	// Single runner without explicit default uses that runner.
+	single, err := loop.ParseTemplate("---\nname: one\nrunners:\n  pi:\n    model: magpie/opencode-go/deepseek-v4.1-flash\n---\nBody")
+	if err != nil || single.Default != "pi" {
+		t.Fatalf("single runner: tpl=%+v err=%v", single, err)
+	}
+
+	// Multiple runners without default fails fast.
+	if _, err := loop.ParseTemplate("---\nname: two\nrunners:\n  agy:\n    model: m\n  pi:\n    model: m\n---\nBody"); err == nil || !strings.Contains(err.Error(), "no default") {
+		t.Fatalf("expected no default error, got %v", err)
+	}
+
+	// Missing default key fails fast.
+	if _, err := loop.ParseTemplate("---\nname: bad\ndefault: claude\nrunners:\n  agy:\n    model: m\n---\nBody"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected missing default error, got %v", err)
+	}
+
+	// Legacy command template with --effort and --cli checks.
+	legacy, err := loop.ParseTemplate("---\nname: old\ncommand: claude --permission-mode auto --model sonnet\n---\nBody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := legacy.Resolve(loop.ResolveOptions{Runner: "claude", Effort: "high"}); err != nil || got != "claude --permission-mode auto --model sonnet --effort high" {
+		t.Fatalf("legacy resolve = %q, err=%v", got, err)
+	}
+	if _, err := legacy.Resolve(loop.ResolveOptions{Runner: "pi"}); err == nil || !strings.Contains(err.Error(), "no runner") {
+		t.Fatalf("expected legacy runner mismatch error, got %v", err)
+	}
+}
+
+func TestLaunchArgvWithShellAndFallback(t *testing.T) {
+	// Wraps bare command in fish -c when defaultShell is "fish".
+	got, err := loop.LaunchArgvWithShell("agy --mode auto --model m", `it's "go"`, "fish")
+	if err != nil || !slices.Equal(got, []string{"fish", "-c", "agy --mode auto --model m -i $argv[1]", `it's "go"`}) {
+		t.Fatalf("fish wrap = %#v, err=%v", got, err)
+	}
+
+	// Preserves existing explicit shell wrapper without double-wrapping.
+	got, err = loop.LaunchArgvWithShell(`sh -c "pi --model m"`, "go", "fish")
+	if err != nil || !slices.Equal(got, []string{"sh", "-c", `pi --model m -- "$1"`, "sh", "go"}) {
+		t.Fatalf("explicit sh wrap = %#v, err=%v", got, err)
+	}
+
+	// Falls back to direct exec when defaultShell is empty (e.g. fish not installed).
+	got, err = loop.LaunchArgvWithShell("claude --permission-mode auto --model haiku", "go", "")
+	if err != nil || !slices.Equal(got, []string{"claude", "--permission-mode", "auto", "--model", "haiku", "go"}) {
+		t.Fatalf("direct fallback = %#v, err=%v", got, err)
+	}
+
+	// DefaultShell returns "fish" when found and "" when missing.
+	if got := loop.DefaultShell(func(string) (string, error) { return "/usr/bin/fish", nil }); got != "fish" {
+		t.Fatalf("DefaultShell(found) = %q, want fish", got)
+	}
+	if got := loop.DefaultShell(func(string) (string, error) { return "", os.ErrNotExist }); got != "" {
+		t.Fatalf("DefaultShell(missing) = %q, want empty fallback", got)
+	}
+}
+
+func TestFamilyForModelPiFamilies(t *testing.T) {
+	blocks := []loop.BlockRecord{
+		{ID: "b1", Role: "writer", Model: "magpie/opencode-go/deepseek-v4.1-flash"},
+	}
+	// Same pi model family is refused.
+	if err := loop.CheckReviewsFamily("", blocks, "verifier", "pi --model magpie/opencode-go/deepseek-v4.1-flash", []string{"writer"}); err == nil {
+		t.Fatal("expected same-family deepseek refusal")
+	}
+	// Different pi model family is allowed.
+	if err := loop.CheckReviewsFamily("", blocks, "verifier", "pi --model magpie/opencode-go/glm-5.3-flash", []string{"writer"}); err != nil {
+		t.Fatalf("expected different-family glm allowed, got %v", err)
+	}
+}

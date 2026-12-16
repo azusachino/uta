@@ -230,7 +230,9 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 		runSlug    string
 		name       string
 		cwd        string
+		cliName    string
 		model      string
+		effort     string
 		allowStale bool
 	)
 	cmd := &cobra.Command{
@@ -268,19 +270,20 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 			if err != nil {
 				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
 			}
-			command := tpl.Command
-			if model != "" {
-				command, err = looppkg.WithModel(command, model)
-				if err != nil {
-					return &cli.ExitError{Code: cli.ExitUsage, Err: err}
-				}
+			command, err := tpl.Resolve(looppkg.ResolveOptions{
+				Runner: cliName,
+				Model:  model,
+				Effort: effort,
+			})
+			if err != nil {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
 			}
 			if blocks, _ := looppkg.ReadBlocks(wsRoot, runSlug); blocks != nil {
 				if err := looppkg.CheckReviewsFamily(wsRoot, blocks, role, command, tpl.Reviews); err != nil {
 					return &cli.ExitError{Code: cli.ExitUsage, Err: err}
 				}
 			}
-			argv, err := looppkg.LaunchArgv(command, looppkg.ExpandRole(tpl.Body, wsRoot)+"\n\n"+task)
+			argv, err := looppkg.LaunchArgvWithShell(command, looppkg.ExpandRole(tpl.Body, wsRoot)+"\n\n"+task, looppkg.DefaultShell(nil))
 			if err != nil {
 				return &cli.ExitError{Code: cli.ExitUsage, Err: err}
 			}
@@ -341,11 +344,21 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 
 			blocked := autoTrustFirstScreen(ctx, env, client, wsRoot, runSlug, id, looppkg.CliOf(command), launchCwd)
 
-			modelNote := ""
-			if model != "" {
-				modelNote = ", model " + model
+			var notes []string
+			if cliName != "" {
+				notes = append(notes, "cli "+cliName)
 			}
-			if _, err := fmt.Fprintf(env.Stdout, "%s started as %s (rex, %s.md%s)\n", id, full, role, modelNote); err != nil {
+			if model != "" {
+				notes = append(notes, "model "+model)
+			}
+			if effort != "" {
+				notes = append(notes, "effort "+effort)
+			}
+			overrideNote := ""
+			if len(notes) > 0 {
+				overrideNote = ", " + strings.Join(notes, ", ")
+			}
+			if _, err := fmt.Fprintf(env.Stdout, "%s started as %s (rex, %s.md%s)\n", id, full, role, overrideNote); err != nil {
 				return err
 			}
 			if blocked {
@@ -358,7 +371,9 @@ func dispatchCommand(env *cli.Env) *cobra.Command {
 	cmd.Flags().StringVar(&runSlug, "run", "", "autoloop run name")
 	cmd.Flags().StringVar(&name, "name", "", "lane name (prefixed with <run>-)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the block")
-	cmd.Flags().StringVar(&model, "model", "", "override the role template's --model")
+	cmd.Flags().StringVar(&cliName, "cli", "", "select a runner from the role template's runners map")
+	cmd.Flags().StringVar(&model, "model", "", "override the runner's --model")
+	cmd.Flags().StringVar(&effort, "effort", "", "override the runner's effort/thinking level")
 	cmd.Flags().BoolVar(&allowStale, "allow-stale", false, "allow dispatching when the workstation root is behind origin/main")
 	return cmd
 }

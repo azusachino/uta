@@ -275,7 +275,7 @@ func (d *Daemon) runHostReviewer(ctx context.Context, client *rex.Client, paths 
 	if err != nil {
 		return reviewerRun{Err: err}
 	}
-	argv, err := looppkg.LaunchArgv(command, prompt)
+	argv, err := looppkg.LaunchArgvWithShell(command, prompt, looppkg.DefaultShell(nil))
 	if err != nil {
 		return reviewerRun{Err: err}
 	}

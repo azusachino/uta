@@ -4,19 +4,46 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/google/shlex"
 	"gopkg.in/yaml.v3"
 )
 
-// Template holds a parsed role template's launch command, optional block kind, and standing instructions.
+// RunnerSpec describes one CLI runner inside a role template's `runners:` map.
+// Either Command is set directly, or CLI (defaulting to the map key) plus
+// structured fields are rendered into the launch command.
+type RunnerSpec struct {
+	CLI             string   `yaml:"cli"`
+	Command         string   `yaml:"command"`
+	Model           string   `yaml:"model"`
+	Effort          string   `yaml:"effort"`
+	Mode            string   `yaml:"mode"`
+	PermissionMode  string   `yaml:"permission-mode"`
+	Tools           string   `yaml:"tools"`
+	DisallowedTools string   `yaml:"disallowed-tools"`
+	Args            []string `yaml:"args"`
+}
+
+// ResolveOptions selects and overrides a runner on a parsed Template.
+type ResolveOptions struct {
+	Runner string
+	Model  string
+	Effort string
+}
+
+// Template holds a parsed role template's launch command, optional runners map,
+// optional block kind, and standing instructions.
 // Reviews lists the roles this role reviews (frontmatter `reviews: writer,writer-pi`);
 // dispatch refuses it when it resolves to a reviewed role's family (#7).
 type Template struct {
 	Command string
+	Default string
+	Runners map[string]RunnerSpec
 	Block   string
 	Reviews []string
 	Body    string
@@ -45,16 +72,14 @@ func ParseTemplate(text string) (Template, error) {
 	bodyText = strings.TrimPrefix(bodyText, "\n")
 
 	var fm struct {
-		Command string `yaml:"command"`
-		Block   string `yaml:"block"`
-		Reviews string `yaml:"reviews"`
+		Command string                `yaml:"command"`
+		Default string                `yaml:"default"`
+		Runners map[string]RunnerSpec `yaml:"runners"`
+		Block   string                `yaml:"block"`
+		Reviews string                `yaml:"reviews"`
 	}
 	if err := yaml.Unmarshal([]byte(fmText), &fm); err != nil {
 		return Template{}, fmt.Errorf("parse template frontmatter: %w", err)
-	}
-	cmd := strings.TrimSpace(fm.Command)
-	if cmd == "" {
-		return Template{}, errors.New("template has no frontmatter command")
 	}
 	block := strings.TrimSpace(fm.Block)
 	if block != "" && !validTemplateBlocks[block] {
@@ -66,12 +91,174 @@ func ParseTemplate(text string) (Template, error) {
 			reviews = append(reviews, r)
 		}
 	}
+
+	cmd := strings.TrimSpace(fm.Command)
+	def := strings.TrimSpace(fm.Default)
+	if len(fm.Runners) > 0 {
+		if def == "" {
+			if len(fm.Runners) == 1 {
+				for k := range fm.Runners {
+					def = k
+				}
+			} else {
+				return Template{}, errors.New("template has multiple runners and no default")
+			}
+		}
+		if _, ok := fm.Runners[def]; !ok {
+			return Template{}, fmt.Errorf("template default runner %q not found in runners", def)
+		}
+		for k, spec := range fm.Runners {
+			if _, err := renderRunner(k, spec); err != nil {
+				return Template{}, fmt.Errorf("runner %q: %w", k, err)
+			}
+		}
+		rendered, err := renderRunner(def, fm.Runners[def])
+		if err != nil {
+			return Template{}, fmt.Errorf("runner %q: %w", def, err)
+		}
+		cmd = rendered
+	} else if cmd == "" {
+		return Template{}, errors.New("template has no frontmatter command or runners")
+	}
 	return Template{
 		Command: cmd,
+		Default: def,
+		Runners: fm.Runners,
 		Block:   block,
 		Reviews: reviews,
 		Body:    strings.TrimSpace(bodyText),
 	}, nil
+}
+
+// Resolve selects a runner from the template and applies optional model and effort overrides.
+func (t Template) Resolve(opts ResolveOptions) (string, error) {
+	runnerKey := strings.TrimSpace(opts.Runner)
+	model := strings.TrimSpace(opts.Model)
+	effort := strings.TrimSpace(opts.Effort)
+
+	if len(t.Runners) > 0 {
+		if runnerKey == "" {
+			runnerKey = t.Default
+		}
+		spec, ok := t.Runners[runnerKey]
+		if !ok {
+			keys := make([]string, 0, len(t.Runners))
+			for k := range t.Runners {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			return "", fmt.Errorf("template has no runner %q (available: %s)", runnerKey, strings.Join(keys, ", "))
+		}
+		if strings.TrimSpace(spec.Command) != "" {
+			return applyCommandOverrides(strings.TrimSpace(spec.Command), model, effort)
+		}
+		if model != "" {
+			spec.Model = model
+		}
+		if effort != "" {
+			spec.Effort = effort
+		}
+		return renderRunner(runnerKey, spec)
+	}
+
+	if runnerKey != "" && runnerKey != CliOf(t.Command) {
+		return "", fmt.Errorf("template has only %s, no runner %q", CliOf(t.Command), runnerKey)
+	}
+	return applyCommandOverrides(t.Command, model, effort)
+}
+
+func applyCommandOverrides(command, model, effort string) (string, error) {
+	var err error
+	if model != "" {
+		command, err = WithModel(command, model)
+		if err != nil {
+			return "", err
+		}
+	}
+	if effort != "" {
+		command, err = WithEffort(command, effort)
+		if err != nil {
+			return "", err
+		}
+	}
+	return command, nil
+}
+
+func renderRunner(key string, spec RunnerSpec) (string, error) {
+	if cmd := strings.TrimSpace(spec.Command); cmd != "" {
+		return cmd, nil
+	}
+	bin := strings.TrimSpace(spec.CLI)
+	if bin == "" {
+		bin = strings.TrimSpace(key)
+	}
+	if _, err := promptFlag(filepath.Base(bin)); err != nil {
+		return "", err
+	}
+	if spec.Model != "" {
+		if err := checkModelForBin(bin, spec.Model); err != nil {
+			return "", err
+		}
+	}
+	// Emit variadic list flags before fixed flags (--model, --effort) so a
+	// prompt appended after the command is never swallowed by a list flag.
+	tokens := []string{bin}
+	switch filepath.Base(bin) {
+	case "claude":
+		if spec.PermissionMode != "" {
+			tokens = append(tokens, "--permission-mode", spec.PermissionMode)
+		}
+		if spec.Tools != "" {
+			tokens = append(tokens, "--tools", spec.Tools)
+		}
+		if spec.DisallowedTools != "" {
+			tokens = append(tokens, "--disallowedTools", spec.DisallowedTools)
+		}
+		tokens = append(tokens, spec.Args...)
+		if spec.Model != "" {
+			tokens = append(tokens, "--model", spec.Model)
+		}
+		if spec.Effort != "" {
+			tokens = append(tokens, "--effort", spec.Effort)
+		}
+	case "agy":
+		if spec.Mode != "" {
+			tokens = append(tokens, "--mode", spec.Mode)
+		}
+		tokens = append(tokens, spec.Args...)
+		if spec.Model != "" {
+			tokens = append(tokens, "--model", spec.Model)
+		}
+		if spec.Effort != "" {
+			tokens = append(tokens, "--effort", spec.Effort)
+		}
+	case "pi":
+		if spec.Tools != "" {
+			tokens = append(tokens, "--tools", spec.Tools)
+		}
+		tokens = append(tokens, spec.Args...)
+		if spec.Model != "" {
+			tokens = append(tokens, "--model", spec.Model)
+		}
+		if spec.Effort != "" {
+			tokens = append(tokens, "--thinking", spec.Effort)
+		}
+	}
+	quoted := make([]string, len(tokens))
+	for i, tok := range tokens {
+		quoted[i] = quoteShellWord(tok)
+	}
+	return strings.Join(quoted, " "), nil
+}
+
+func quoteShellWord(s string) string {
+	if s == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(s, " \t\n\"'\\$`|&;<>()") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(s) + `"`
 }
 
 // RoleCLI returns the base CLI binary name from `<wsRoot>/.agents/agents/<role>.md`, or "".
@@ -143,9 +330,26 @@ func promptFlag(bin string) ([]string, error) {
 	}
 }
 
+// DefaultShell returns "fish" when fish is available on PATH, else "" (direct exec fallback).
+func DefaultShell(lookPath func(string) (string, error)) string {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	if _, err := lookPath("fish"); err == nil {
+		return "fish"
+	}
+	return ""
+}
+
 // LaunchArgv builds argv for launching command with message as its first prompt.
 // A `fish -c "..."` (or sh/bash/zsh) wrapper is preserved with the message passed as `$argv[1]` / `"$1"`.
 func LaunchArgv(command, message string) ([]string, error) {
+	return LaunchArgvWithShell(command, message, "")
+}
+
+// LaunchArgvWithShell builds argv like LaunchArgv, wrapping bare commands in defaultShell
+// (for example "fish") when no explicit shell wrapper is already present on command.
+func LaunchArgvWithShell(command, message, defaultShell string) ([]string, error) {
 	shell, inner, words, err := splitLaunchCommand(command)
 	if err != nil {
 		return nil, err
@@ -163,6 +367,9 @@ func LaunchArgv(command, message string) ([]string, error) {
 	if variadic := trailingVariadic(words); variadic != "" && len(flag) == 0 {
 		return nil, fmt.Errorf("template command ends in %s, whose values would swallow the prompt; end it with a fixed flag instead (for example --model)", variadic)
 	}
+	if shell == "" && defaultShell != "" {
+		shell = defaultShell
+	}
 	if shell == "" {
 		out := make([]string, 0, len(words)+len(flag)+1)
 		out = append(out, words...)
@@ -171,13 +378,13 @@ func LaunchArgv(command, message string) ([]string, error) {
 		return out, nil
 	}
 	ref := `"$1"`
-	if shell == "fish" {
+	if filepath.Base(shell) == "fish" {
 		ref = "$argv[1]"
 	}
 	parts := append([]string{inner}, flag...)
 	parts = append(parts, ref)
 	script := strings.Join(parts, " ")
-	if shell == "fish" {
+	if filepath.Base(shell) == "fish" {
 		return []string{shell, "-c", script, message}, nil
 	}
 	return []string{shell, "-c", script, shell, message}, nil
@@ -239,6 +446,14 @@ func FamilyForModel(model string) string {
 		return "openai"
 	case strings.HasPrefix(name, "gemini"), strings.HasPrefix(name, "gemma"):
 		return "google"
+	case strings.Contains(name, "deepseek"):
+		return "deepseek"
+	case strings.Contains(name, "glm"), strings.Contains(name, "zai/"):
+		return "zhipu"
+	case strings.Contains(name, "qwen"):
+		return "qwen"
+	case strings.Contains(name, "mimo"):
+		return "mimo"
 	}
 	return ""
 }
@@ -312,6 +527,37 @@ func WithModel(command, model string) (string, error) {
 	}
 	updated := slices.Clone(words)
 	updated[idx+1] = model
+	joined := strings.Join(updated, " ")
+	if shell != "" {
+		return fmt.Sprintf(`%s -c "%s"`, shell, joined), nil
+	}
+	return joined, nil
+}
+
+// WithEffort sets or replaces the effort/thinking flag in command.
+func WithEffort(command, effort string) (string, error) {
+	shell, _, words, err := splitLaunchCommand(command)
+	if err != nil {
+		return "", err
+	}
+	if len(words) == 0 {
+		return "", errors.New("empty launch command")
+	}
+	var flag string
+	switch filepath.Base(words[0]) {
+	case "claude", "agy":
+		flag = "--effort"
+	case "pi":
+		flag = "--thinking"
+	default:
+		return "", fmt.Errorf("no effort flag known for %s", filepath.Base(words[0]))
+	}
+	updated := slices.Clone(words)
+	if idx := slices.Index(updated, flag); idx >= 0 && idx+1 < len(updated) {
+		updated[idx+1] = effort
+	} else {
+		updated = append(updated, flag, effort)
+	}
 	joined := strings.Join(updated, " ")
 	if shell != "" {
 		return fmt.Sprintf(`%s -c "%s"`, shell, joined), nil
