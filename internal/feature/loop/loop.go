@@ -30,6 +30,7 @@ func Command(env *cli.Env) *cobra.Command {
 		return &cli.ExitError{Code: cli.ExitUsage}
 	})
 	cmd.AddCommand(hostCommand(env))
+	cmd.AddCommand(openCommand(env))
 	cmd.AddCommand(laneCommand(env))
 	cmd.AddCommand(dispatchCommand(env))
 	cmd.AddCommand(boardCommand(env))

@@ -723,10 +723,11 @@ type RoundState struct {
 
 // DecisionState holds one active shared-context decision for the run.
 type DecisionState struct {
-	At    string `json:"at"`
-	Topic string `json:"topic,omitempty"`
-	By    string `json:"by,omitempty"`
-	Text  string `json:"text"`
+	At       string `json:"at"`
+	Topic    string `json:"topic,omitempty"`
+	By       string `json:"by,omitempty"`
+	Text     string `json:"text"`
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // DistillState holds one upward distillation candidate for the outer loop.
@@ -933,10 +934,11 @@ func AggregateTick(events []RecordEvent) TickState {
 
 		case KindDecision:
 			state.Decisions = append(state.Decisions, DecisionState{
-				At:    ev.At,
-				Topic: ev.Topic,
-				By:    ev.By,
-				Text:  ev.Text,
+				At:       ev.At,
+				Topic:    ev.Topic,
+				By:       ev.By,
+				Text:     ev.Text,
+				Evidence: ev.Evidence,
 			})
 
 		case KindDistill:
@@ -1326,7 +1328,11 @@ func RenderRecordMarkdown(events []RecordEvent) string {
 			if d.By != "" {
 				prefix += " " + mdInline(d.By)
 			}
-			fmt.Fprintf(&b, "- %s: %s\n", prefix, mdInline(d.Text))
+			if d.Evidence != "" {
+				fmt.Fprintf(&b, "- %s: %s (evidence: %s)\n", prefix, mdInline(d.Text), mdInline(d.Evidence))
+			} else {
+				fmt.Fprintf(&b, "- %s: %s\n", prefix, mdInline(d.Text))
+			}
 		}
 		for _, n := range notes {
 			if n.By != "" {

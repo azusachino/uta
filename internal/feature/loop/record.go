@@ -420,10 +420,11 @@ func recordNoteCommand(env *cli.Env, runSlug *string) *cobra.Command {
 
 func recordDecisionCommand(env *cli.Env, runSlug *string) *cobra.Command {
 	var (
-		text  string
-		topic string
-		by    string
-		id    string
+		text     string
+		topic    string
+		by       string
+		evidence string
+		id       string
 	)
 	cmd := &cobra.Command{
 		Use:   "decision",
@@ -431,13 +432,14 @@ func recordDecisionCommand(env *cli.Env, runSlug *string) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ev := looppkg.RecordEvent{
-				V:     looppkg.RecordVersion,
-				At:    recordNow(env),
-				Kind:  looppkg.KindDecision,
-				ID:    id,
-				Topic: topic,
-				Text:  text,
-				By:    by,
+				V:        looppkg.RecordVersion,
+				At:       recordNow(env),
+				Kind:     looppkg.KindDecision,
+				ID:       id,
+				Topic:    topic,
+				Text:     text,
+				By:       by,
+				Evidence: evidence,
 			}
 			prepared, mdPath, err := appendAndRenderRecord(env, *runSlug, ev)
 			if err != nil {
@@ -450,6 +452,7 @@ func recordDecisionCommand(env *cli.Env, runSlug *string) *cobra.Command {
 	cmd.Flags().StringVar(&text, "text", "", "decision text")
 	cmd.Flags().StringVar(&topic, "topic", "", "optional decision topic (for example workflow, interface, ruling)")
 	cmd.Flags().StringVar(&by, "by", "", "who made the decision (owner, lead, advisor)")
+	cmd.Flags().StringVar(&evidence, "evidence", "", "fact or evidence backing the decision (command, commit, ruling)")
 	cmd.Flags().StringVar(&id, "id", "", "explicit event id")
 	return cmd
 }
