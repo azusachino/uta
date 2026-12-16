@@ -28,6 +28,8 @@ const (
 	KindDispatch RecordKind = "dispatch"
 	KindRound    RecordKind = "round"
 	KindNote     RecordKind = "note"
+	KindDecision RecordKind = "decision"
+	KindDistill  RecordKind = "distill"
 	KindBound    RecordKind = "bound"
 	KindStop     RecordKind = "stop"
 	KindClose    RecordKind = "close"
@@ -40,9 +42,20 @@ var validRecordKinds = map[RecordKind]bool{
 	KindDispatch: true,
 	KindRound:    true,
 	KindNote:     true,
+	KindDecision: true,
+	KindDistill:  true,
 	KindBound:    true,
 	KindStop:     true,
 	KindClose:    true,
+}
+
+var validDistillTargets = map[string]bool{
+	"check":     true,
+	"skill":     true,
+	"pitfall":   true,
+	"memory":    true,
+	"adr":       true,
+	"follow-up": true,
 }
 
 var validSliceStatuses = map[string]bool{
@@ -125,6 +138,9 @@ type RecordEvent struct {
 	Findings     *int          `json:"findings,omitempty"`
 	Text         string        `json:"text,omitempty"`
 	By           string        `json:"by,omitempty"`
+	Topic        string        `json:"topic,omitempty"`
+	Target       string        `json:"target,omitempty"`
+	Evidence     string        `json:"evidence,omitempty"`
 	Gate         string        `json:"gate,omitempty"`
 	Fail         *int          `json:"fail,omitempty"`
 	Max          *int          `json:"max,omitempty"`
@@ -262,6 +278,17 @@ func ValidateRecordEvent(ev RecordEvent) error {
 		if strings.TrimSpace(ev.Text) == "" {
 			return fmt.Errorf("%w: note requires 'text'", ErrInvalidRecord)
 		}
+	case KindDecision:
+		if strings.TrimSpace(ev.Text) == "" {
+			return fmt.Errorf("%w: decision requires 'text'", ErrInvalidRecord)
+		}
+	case KindDistill:
+		if !validDistillTargets[ev.Target] {
+			return fmt.Errorf("%w: distill requires 'target' (check|skill|pitfall|memory|adr|follow-up), got %q", ErrInvalidRecord, ev.Target)
+		}
+		if strings.TrimSpace(ev.Text) == "" {
+			return fmt.Errorf("%w: distill requires 'text'", ErrInvalidRecord)
+		}
 	case KindBound:
 		if ev.Slice <= 0 {
 			return fmt.Errorf("%w: bound requires positive 'slice'", ErrInvalidRecord)
@@ -369,6 +396,8 @@ func PrepareRecordEvent(existing []RecordEvent, ev RecordEvent) (RecordEvent, er
 
 	usedIDs := make(map[string]bool, len(existing))
 	noteCount := 0
+	decisionCount := 0
+	distillCount := 0
 	stopCount := 0
 	slicesMap := make(map[int]*SliceState)
 	lanesMap := make(map[string]*LaneState)
@@ -381,6 +410,10 @@ func PrepareRecordEvent(existing []RecordEvent, ev RecordEvent) (RecordEvent, er
 		switch prev.Kind {
 		case KindNote:
 			noteCount++
+		case KindDecision:
+			decisionCount++
+		case KindDistill:
+			distillCount++
 		case KindStop:
 			stopCount++
 		case KindSlice:
@@ -488,6 +521,24 @@ func PrepareRecordEvent(existing []RecordEvent, ev RecordEvent) (RecordEvent, er
 				n++
 			}
 			ev.ID = fmt.Sprintf("note-%d", n)
+		}
+
+	case KindDecision:
+		if ev.ID == "" {
+			n := decisionCount + 1
+			for usedIDs[fmt.Sprintf("decision-%d", n)] {
+				n++
+			}
+			ev.ID = fmt.Sprintf("decision-%d", n)
+		}
+
+	case KindDistill:
+		if ev.ID == "" {
+			n := distillCount + 1
+			for usedIDs[fmt.Sprintf("distill-%d", n)] {
+				n++
+			}
+			ev.ID = fmt.Sprintf("distill-%d", n)
 		}
 
 	case KindBound:
@@ -670,6 +721,22 @@ type RoundState struct {
 	Findings *int          `json:"findings,omitempty"`
 }
 
+// DecisionState holds one active shared-context decision for the run.
+type DecisionState struct {
+	At    string `json:"at"`
+	Topic string `json:"topic,omitempty"`
+	By    string `json:"by,omitempty"`
+	Text  string `json:"text"`
+}
+
+// DistillState holds one upward distillation candidate for the outer loop.
+type DistillState struct {
+	At       string `json:"at"`
+	Target   string `json:"target"`
+	Text     string `json:"text"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
 // StopState holds one stop event.
 type StopState struct {
 	At     string `json:"at"`
@@ -694,6 +761,8 @@ type TickState struct {
 	Rounds        int             `json:"rounds"`
 	LatestRound   *RoundState     `json:"latest_round,omitempty"`
 	Notes         int             `json:"notes"`
+	Decisions     []DecisionState `json:"decisions,omitempty"`
+	Distill       []DistillState  `json:"distill,omitempty"`
 	Stops         []StopState     `json:"stops"`
 }
 
@@ -861,6 +930,22 @@ func AggregateTick(events []RecordEvent) TickState {
 
 		case KindNote:
 			state.Notes++
+
+		case KindDecision:
+			state.Decisions = append(state.Decisions, DecisionState{
+				At:    ev.At,
+				Topic: ev.Topic,
+				By:    ev.By,
+				Text:  ev.Text,
+			})
+
+		case KindDistill:
+			state.Distill = append(state.Distill, DistillState{
+				At:       ev.At,
+				Target:   ev.Target,
+				Text:     ev.Text,
+				Evidence: ev.Evidence,
+			})
 
 		case KindBound:
 			k := boundKey{slice: ev.Slice, gate: ev.Gate}
@@ -1052,6 +1137,26 @@ func RenderTick(state TickState) string {
 		fmt.Fprintf(&b, "stops: %s\n", strings.Join(parts, "; "))
 	}
 
+	if len(state.Decisions) > 0 {
+		var parts []string
+		for _, d := range state.Decisions {
+			if d.Topic != "" {
+				parts = append(parts, fmt.Sprintf("[%s] %s", d.Topic, d.Text))
+			} else {
+				parts = append(parts, d.Text)
+			}
+		}
+		fmt.Fprintf(&b, "decisions: %s\n", strings.Join(parts, "; "))
+	}
+
+	if len(state.Distill) > 0 {
+		var parts []string
+		for _, d := range state.Distill {
+			parts = append(parts, fmt.Sprintf("[%s] %s", d.Target, d.Text))
+		}
+		fmt.Fprintf(&b, "distill: %s\n", strings.Join(parts, "; "))
+	}
+
 	return b.String()
 }
 
@@ -1063,6 +1168,8 @@ func RenderRecordMarkdown(events []RecordEvent) string {
 	var laneOrder []string
 	var rounds []RecordEvent
 	var notes []RecordEvent
+	var decisions []RecordEvent
+	var distills []RecordEvent
 	type boundKey struct {
 		slice int
 		gate  string
@@ -1087,6 +1194,10 @@ func RenderRecordMarkdown(events []RecordEvent) string {
 			rounds = append(rounds, ev)
 		case KindNote:
 			notes = append(notes, ev)
+		case KindDecision:
+			decisions = append(decisions, ev)
+		case KindDistill:
+			distills = append(distills, ev)
 		case KindBound:
 			k := boundKey{slice: ev.Slice, gate: ev.Gate}
 			if _, ok := boundsMap[k]; !ok {
@@ -1204,14 +1315,35 @@ func RenderRecordMarkdown(events []RecordEvent) string {
 	}
 
 	b.WriteString("\n## Decisions and handoffs\n\n")
-	if len(notes) == 0 {
+	if len(notes) == 0 && len(decisions) == 0 {
 		b.WriteString("- none\n")
 	} else {
+		for _, d := range decisions {
+			prefix := d.At
+			if d.Topic != "" {
+				prefix += " [" + mdInline(d.Topic) + "]"
+			}
+			if d.By != "" {
+				prefix += " " + mdInline(d.By)
+			}
+			fmt.Fprintf(&b, "- %s: %s\n", prefix, mdInline(d.Text))
+		}
 		for _, n := range notes {
 			if n.By != "" {
 				fmt.Fprintf(&b, "- %s %s: %s\n", n.At, n.By, mdInline(n.Text))
 			} else {
 				fmt.Fprintf(&b, "- %s: %s\n", n.At, mdInline(n.Text))
+			}
+		}
+	}
+
+	if len(distills) > 0 {
+		b.WriteString("\n## Distillation candidates\n\n")
+		for _, d := range distills {
+			if d.Evidence != "" {
+				fmt.Fprintf(&b, "- %s [%s]: %s (evidence: %s)\n", d.At, mdInline(d.Target), mdInline(d.Text), mdInline(d.Evidence))
+			} else {
+				fmt.Fprintf(&b, "- %s [%s]: %s\n", d.At, mdInline(d.Target), mdInline(d.Text))
 			}
 		}
 	}

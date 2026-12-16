@@ -247,6 +247,68 @@ func TestRoundFindingsValidation(t *testing.T) {
 	}
 }
 
+func TestDecisionAndDistillEvents(t *testing.T) {
+	// Validation errors.
+	if err := ValidateRecordEvent(RecordEvent{V: 1, At: "2026-12-16T10:00:00Z", Kind: KindDecision}); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("decision missing text: err = %v", err)
+	}
+	if err := ValidateRecordEvent(RecordEvent{V: 1, At: "2026-12-16T10:00:00Z", Kind: KindDistill, Target: "bogus", Text: "x"}); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("distill invalid target: err = %v", err)
+	}
+	if err := ValidateRecordEvent(RecordEvent{V: 1, At: "2026-12-16T10:00:00Z", Kind: KindDistill, Target: "check"}); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("distill missing text: err = %v", err)
+	}
+
+	dir := t.TempDir()
+	jsonlPath, _ := RecordPaths(dir, "demo")
+	if err := os.MkdirAll(filepath.Dir(jsonlPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initLine, err := MarshalRecordEvent(RecordEvent{V: 1, At: "2026-12-16T10:00:00Z", Kind: KindRun, Run: "demo", Goal: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jsonlPath, []byte(initLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, dec, err := AppendRecordEvent(jsonlPath, RecordEvent{
+		V: 1, At: "2026-12-16T10:01:00Z", Kind: KindDecision, Topic: "interface", By: "lead", Text: "runners map replaces command",
+	})
+	if err != nil || dec.ID != "decision-1" {
+		t.Fatalf("decision append: ev=%+v err=%v", dec, err)
+	}
+	events, dis, err := AppendRecordEvent(jsonlPath, RecordEvent{
+		V: 1, At: "2026-12-16T10:02:00Z", Kind: KindDistill, Target: "pitfall", Text: "fish -c avoids missing node", Evidence: "round 2",
+	})
+	if err != nil || dis.ID != "distill-1" {
+		t.Fatalf("distill append: ev=%+v err=%v", dis, err)
+	}
+
+	st := AggregateTick(events)
+	if len(st.Decisions) != 1 || st.Decisions[0].Topic != "interface" {
+		t.Fatalf("Decisions = %+v", st.Decisions)
+	}
+	if len(st.Distill) != 1 || st.Distill[0].Target != "pitfall" {
+		t.Fatalf("Distill = %+v", st.Distill)
+	}
+
+	tickOut := RenderTick(st)
+	if !strings.Contains(tickOut, "decisions: [interface] runners map replaces command") {
+		t.Fatalf("RenderTick missing decision:\n%s", tickOut)
+	}
+	if !strings.Contains(tickOut, "distill: [pitfall] fish -c avoids missing node") {
+		t.Fatalf("RenderTick missing distill:\n%s", tickOut)
+	}
+
+	md := RenderRecordMarkdown(events)
+	if !strings.Contains(md, "[interface] lead: runners map replaces command") {
+		t.Fatalf("RenderRecordMarkdown missing decision:\n%s", md)
+	}
+	if !strings.Contains(md, "## Distillation candidates") || !strings.Contains(md, "[pitfall]: fish -c avoids missing node (evidence: round 2)") {
+		t.Fatalf("RenderRecordMarkdown missing distill:\n%s", md)
+	}
+}
+
 func TestAggregateTickCloseSettlesBlock(t *testing.T) {
 	events := []RecordEvent{
 		{V: 1, At: "2026-12-01T10:00:00Z", Kind: KindRun, Run: "demo"},

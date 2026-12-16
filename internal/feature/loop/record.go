@@ -29,6 +29,8 @@ func recordCommand(env *cli.Env) *cobra.Command {
 		recordDispatchCommand(env, &runSlug),
 		recordRoundCommand(env, &runSlug),
 		recordNoteCommand(env, &runSlug),
+		recordDecisionCommand(env, &runSlug),
+		recordDistillCommand(env, &runSlug),
 		recordBoundCommand(env, &runSlug),
 		recordStopCommand(env, &runSlug),
 		recordRenderCommand(env, &runSlug),
@@ -412,6 +414,78 @@ func recordNoteCommand(env *cli.Env, runSlug *string) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&text, "text", "", "decision or handoff note text")
 	cmd.Flags().StringVar(&by, "by", "", "optional lane/role attribution")
+	cmd.Flags().StringVar(&id, "id", "", "explicit event id")
+	return cmd
+}
+
+func recordDecisionCommand(env *cli.Env, runSlug *string) *cobra.Command {
+	var (
+		text  string
+		topic string
+		by    string
+		id    string
+	)
+	cmd := &cobra.Command{
+		Use:   "decision",
+		Short: "Record an active shared-context decision for the run",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			ev := looppkg.RecordEvent{
+				V:     looppkg.RecordVersion,
+				At:    recordNow(env),
+				Kind:  looppkg.KindDecision,
+				ID:    id,
+				Topic: topic,
+				Text:  text,
+				By:    by,
+			}
+			prepared, mdPath, err := appendAndRenderRecord(env, *runSlug, ev)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(env.Stdout, "recorded %s -> %s\n", prepared.ID, mdPath)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&text, "text", "", "decision text")
+	cmd.Flags().StringVar(&topic, "topic", "", "optional decision topic (for example workflow, interface, ruling)")
+	cmd.Flags().StringVar(&by, "by", "", "who made the decision (owner, lead, advisor)")
+	cmd.Flags().StringVar(&id, "id", "", "explicit event id")
+	return cmd
+}
+
+func recordDistillCommand(env *cli.Env, runSlug *string) *cobra.Command {
+	var (
+		target   string
+		text     string
+		evidence string
+		id       string
+	)
+	cmd := &cobra.Command{
+		Use:   "distill",
+		Short: "Record an upward distillation candidate for the outer loop",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			ev := looppkg.RecordEvent{
+				V:        looppkg.RecordVersion,
+				At:       recordNow(env),
+				Kind:     looppkg.KindDistill,
+				ID:       id,
+				Target:   target,
+				Text:     text,
+				Evidence: evidence,
+			}
+			prepared, mdPath, err := appendAndRenderRecord(env, *runSlug, ev)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(env.Stdout, "recorded %s -> %s\n", prepared.ID, mdPath)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&target, "target", "", "promotion target (check|skill|pitfall|memory|adr|follow-up)")
+	cmd.Flags().StringVar(&text, "text", "", "candidate lesson, rule, or follow-up")
+	cmd.Flags().StringVar(&evidence, "evidence", "", "optional commit, round, or command evidence")
 	cmd.Flags().StringVar(&id, "id", "", "explicit event id")
 	return cmd
 }
