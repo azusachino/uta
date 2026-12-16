@@ -344,6 +344,36 @@ func TestBgAndTabNamingCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("bg --wait outside rex runs the command directly and returns its exit code", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", "")
+		fake := &sys.FakeRunner{}
+		fake.Add(sys.Stub{
+			Match:  sys.OnCommand("make", "check"),
+			Result: sys.Result{Stdout: "all green\n"},
+		})
+		code, stdout, stderr := runLoopCmd(&cli.Env{Runner: fake}, "bg", "--wait", "--name", "check", "--", "make", "check")
+		if code != 0 || stdout != "all green\n" || stderr != "" {
+			t.Fatalf("ok fallback: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+
+		fakeFail := &sys.FakeRunner{}
+		fakeFail.Add(sys.Stub{
+			Match:  sys.OnCommand("make", "check"),
+			Result: sys.Result{Stderr: "boom\n", ExitCode: 7},
+			Err:    &sys.ExitError{Name: "make", ExitCode: 7},
+		})
+		code, _, stderr = runLoopCmd(&cli.Env{Runner: fakeFail}, "bg", "--wait", "--name", "check", "--", "make", "check")
+		if code != 7 || stderr != "boom\n" {
+			t.Fatalf("fail fallback: code=%d stderr=%q, want code=7", code, stderr)
+		}
+
+		// Detached bg without --wait still requires REX_BLOCK.
+		code, _, _ = runLoopCmd(&cli.Env{Runner: fake}, "bg", "--name", "check", "--", "make", "check")
+		if code != cli.ExitUsage {
+			t.Fatalf("detached bg without REX_BLOCK: code=%d, want %d", code, cli.ExitUsage)
+		}
+	})
+
 	t.Run("bg without --wait neither waits nor closes", func(t *testing.T) {
 		t.Setenv("REX_BLOCK", "lead")
 		ws := makeFakeWorkstation(t)

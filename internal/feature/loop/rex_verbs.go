@@ -3,6 +3,7 @@ package loop
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -413,6 +414,34 @@ func bgCommand(env *cli.Env) *cobra.Command {
 			if len(args) == 0 {
 				fmt.Fprintln(env.Stderr, "bg needs a command: uta loop bg --name check -- make check")
 				return &cli.ExitError{Code: cli.ExitUsage}
+			}
+			// Outside rex, `bg --wait` runs the command directly and returns its exit code
+			// so callers never need `if [ -n "$REX_BLOCK" ]` wrappers around gates.
+			if wait && os.Getenv("REX_BLOCK") == "" {
+				runner := env.Runner
+				if runner == nil {
+					runner = sys.ExecRunner{}
+				}
+				res, err := runner.Run(c.Context(), sys.Cmd{
+					Name:   args[0],
+					Args:   args[1:],
+					Stdout: env.Stdout,
+					Stderr: env.Stderr,
+				})
+				if res.Stdout != "" {
+					_, _ = fmt.Fprint(env.Stdout, res.Stdout)
+				}
+				if res.Stderr != "" {
+					_, _ = fmt.Fprint(env.Stderr, res.Stderr)
+				}
+				if err != nil {
+					var exitErr *sys.ExitError
+					if errors.As(err, &exitErr) {
+						return &cli.ExitError{Code: exitErr.ExitCode}
+					}
+					return &cli.ExitError{Code: cli.ExitFail, Err: err}
+				}
+				return nil
 			}
 			self, err := needRex(env)
 			if err != nil {
