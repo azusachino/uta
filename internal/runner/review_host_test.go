@@ -200,3 +200,28 @@ func TestHostAgentArgvNeverPrints(t *testing.T) {
 		t.Fatal("an unknown harness must have no command")
 	}
 }
+
+// A review may talk about rate limits. Only a screen without a real answer is one:
+// the echoed prompt example does not count, even though it carries the nonce.
+func TestHostReviewThatMentionsAQuotaIsNotARateLimit(t *testing.T) {
+	const nonce = "n1"
+	echo := reviewPrompt(RunState{}, nonce)
+	for name, tc := range map[string]struct {
+		screen string
+		want   bool
+	}{
+		"answer":    {echo + `{"verdict":"pass","summary":"the 429 quota path is handled","nonce":"n1"}`, false},
+		"echo only": {echo + "429 rate limit exceeded", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &rexFake{status: "done", screen: tc.screen}
+			d, paths := hostDaemon(t, f)
+			d.Nonce = func() string { return nonce }
+			d.Config = &policy.Runner{LaneTimeout: policy.Duration(time.Minute)}
+			run := d.runReviewer(context.Background(), RunHandle{}, paths, claudeRoute)
+			if run.Err != nil || run.RateLimit != tc.want {
+				t.Fatalf("run = %+v, want RateLimit %v", run, tc.want)
+			}
+		})
+	}
+}

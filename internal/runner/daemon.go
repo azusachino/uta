@@ -37,6 +37,11 @@ const (
 	bundleCidFile = "bundle.cid"
 	warmupCid     = "warmup.cid"
 	gateLogFile   = "gate.log"
+	// laneReplyFile keeps the reply of a lane that made no commit. It stays on
+	// this host, readable by its owner: a stop reason is posted to GitHub, and a
+	// lane holds the model key.
+	laneReplyFile = "lane-reply.md"
+	laneReplyPerm = 0o600
 	// laneStagingRef receives the exported bundle. It is never checked out,
 	// because git refuses to fetch into the branch that is.
 	laneStagingRef = "refs/uta/lane"
@@ -829,6 +834,17 @@ func (d *Daemon) lane(ctx context.Context, handle RunHandle, action Action, now 
 		reason := "the lane produced no commit"
 		if dirty {
 			reason = ErrLaneLeftDirty.Error() + " without a commit"
+		}
+		if parsed.StopReason != "" && parsed.StopReason != "stop" {
+			reason += fmt.Sprintf(" (pi stop reason %q)", parsed.StopReason)
+		}
+		if reply := strings.TrimSpace(parsed.FinalText); reply != "" {
+			replyPath := filepath.Join(filepath.Dir(paths.gateLog), laneReplyFile)
+			if err := os.WriteFile(replyPath, []byte(reply+"\n"), laneReplyPerm); err != nil {
+				d.Logf("%s: save the lane's reply: %v", handle.RunID, err)
+			} else {
+				d.Logf("%s: the lane made no commit; its reply is in %s", handle.RunID, replyPath)
+			}
 		}
 		return d.stop(ctx, handle, action, reason, now)
 	}

@@ -611,6 +611,33 @@ func TestLaneWithoutACommitStops(t *testing.T) {
 	}
 }
 
+// A lane that made no commit keeps its explanation on the host. The stop reason is
+// posted to GitHub, so it names pi's stop reason and never the reply.
+func TestLaneWithoutACommitKeepsItsReply(t *testing.T) {
+	h := newHarness(t)
+	h.pollTheIssue()
+	const reply = "the issue names a file that does not exist"
+	h.laneMachinery(strings.Join([]string{piSessionHeader, assistantMessage("length", "", 10, `[{"type":"text","text":"`+reply+`"}]`)}, "\n"))
+	h.commits("0")
+	h.script.contains(fmt.Sprintf("gh issue edit %d --repo %s --remove-label running --add-label blocked", testIssue, testSlug), "")
+
+	report := h.step(StepOptions{})
+	if len(report.Runs) != 1 || !strings.Contains(report.Runs[0].Reason, `pi stop reason "length"`) {
+		t.Fatalf("runs = %+v, want the stop reason named", report.Runs)
+	}
+	if strings.Contains(report.Runs[0].Reason, reply) {
+		t.Fatalf("reason = %q, want the reply kept off GitHub", report.Runs[0].Reason)
+	}
+	path := filepath.Join(h.runDir, laneReplyFile)
+	data, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(data)) != reply {
+		t.Fatalf("reply = %q, %v, want %q", data, err, reply)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != laneReplyPerm {
+		t.Fatalf("mode = %v, %v, want %o", info, err, laneReplyPerm)
+	}
+}
+
 func TestLaneTimeoutStopsWithItsOwnReason(t *testing.T) {
 	h := newHarness(t)
 	h.pollTheIssue()

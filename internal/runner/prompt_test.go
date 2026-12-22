@@ -99,6 +99,7 @@ func TestLanePromptStatesTheTrueRules(t *testing.T) {
 	prompt := lanePrompt(fixerState(""), RoleWriter, "")
 	for _, want := range []string{
 		"this container holds no GitHub credential.",
+		"make no commit and say in your reply what is broken.",
 		"Leave the worktree clean. Anything uncommitted is discarded; if you made no commit, the run stops.",
 	} {
 		if !strings.Contains(prompt, want) {

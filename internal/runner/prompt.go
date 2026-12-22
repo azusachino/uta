@@ -33,6 +33,7 @@ func lanePrompt(state RunState, role, gateLog string) string {
 	b.WriteString("- Do not push, do not create branches, and do not try to reach GitHub: this container holds no GitHub credential.\n")
 	b.WriteString("- Leave the worktree clean. Anything uncommitted is discarded; if you made no commit, the run stops.\n")
 	b.WriteString("- Run the repository's own checks before you finish if they are quick enough.\n")
+	b.WriteString("- If the issue or this environment is broken so the work cannot be done, make no commit and say in your reply what is broken. Nobody answers during the run. Never include a secret value.\n")
 	b.WriteString("\nWhen you are done, reply with a short summary of what changed.\n")
 	return b.String()
 }

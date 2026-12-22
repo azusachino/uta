@@ -367,3 +367,18 @@ func TestStateDirDefaultsUnderHome(t *testing.T) {
 		t.Fatalf("status must not create the state dir: %v", err)
 	}
 }
+
+// The daemon's own logger drops everything, so the command has to wire it.
+func TestDaemonLogsToStderr(t *testing.T) {
+	config, platform := fixtures(t)
+	var stderr bytes.Buffer
+	env := &cli.Env{Stdout: &bytes.Buffer{}, Stderr: &stderr, Runner: ghRunner(t), Now: func() time.Time { return testClock }, HomeDir: t.TempDir()}
+	d, err := (&options{configPath: config, platformPath: platform, stateDir: t.TempDir()}).daemon(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Logf("%s: finish issue: %v", "r1", errors.New("offline"))
+	if got, want := stderr.String(), "runner: r1: finish issue: offline\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}

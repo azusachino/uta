@@ -43,6 +43,10 @@ const (
 // verdict. An unreadable answer is a rejection, never a pass.
 const reviewNoAnswer = "the reviewer printed no verdict"
 
+// reviewExampleSummary is the summary in the prompt's example answer. A host
+// reviewer's screen echoes the prompt, so an object with it is not an answer.
+const reviewExampleSummary = "the one thing that must change before this merges"
+
 // verdictDoc is `<run_dir>/verdict.json`. Its field names are internal/feature/pr's
 // verdictFile: the merge guard refuses unless the reviewer approved exactly the
 // head SHA it is about to merge, from a family the run has not used.
@@ -249,6 +253,12 @@ func (d *Daemon) runReviewer(ctx context.Context, handle RunHandle, paths runPat
 	}
 	run := d.runHostReviewer(ctx, d.rexClient(), paths, route, prompt, timeout)
 	run.Nonce = nonce
+	// The screen holds the reviewer's own words, and a review may say "quota" or
+	// "429". A real answer from a turn that ended cleanly is not a rate limit.
+	if answer, ok := parseReviewVerdict(run.Text, nonce); ok && run.Err == nil &&
+		strings.TrimSpace(answer.Summary) != reviewExampleSummary {
+		run.RateLimit = false
+	}
 	return run
 }
 
@@ -374,9 +384,9 @@ func reviewPrompt(state RunState, nonce string) string {
 	b.WriteString("## How to answer\n\n")
 	b.WriteString("Reply with exactly one JSON object and nothing else, of the shape\n\n")
 	if nonce == "" {
-		b.WriteString("```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\"}\n```\n\n")
+		fmt.Fprintf(&b, "```json\n{\"verdict\":\"fail\",\"summary\":\"%s\"}\n```\n\n", reviewExampleSummary)
 	} else {
-		fmt.Fprintf(&b, "```json\n{\"verdict\":\"fail\",\"summary\":\"the one thing that must change before this merges\",\"nonce\":\"%s\"}\n```\n\n", nonce)
+		fmt.Fprintf(&b, "```json\n{\"verdict\":\"fail\",\"summary\":\"%s\",\"nonce\":\"%s\"}\n```\n\n", reviewExampleSummary, nonce)
 		fmt.Fprintf(&b, "Copy the nonce `%s` exactly into your answer; an answer without it is not a verdict.\n\n", nonce)
 	}
 	b.WriteString("The JSON object must be the final message on screen: say nothing after it. Answer `pass` only when you would merge this diff yourself. ")

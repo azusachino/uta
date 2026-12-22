@@ -89,6 +89,9 @@ func (o *options) daemon(env *cli.Env) (*runnercore.Daemon, error) {
 	d.ModelsJSON = env.Getenv("UTA_RUNNER_MODELS")
 	d.Authors = env.Getenv("UTA_RUNNER_AUTHORS")
 	d.Now = env.Clock
+	d.Logf = func(format string, args ...any) {
+		_, _ = fmt.Fprintf(env.Stderr, "runner: "+format+"\n", args...)
+	}
 	if binary, err := os.Executable(); err == nil {
 		d.UtaBinary = binary
 	}
