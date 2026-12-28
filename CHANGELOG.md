@@ -4,6 +4,8 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## 0.6.1 — 2026-12-28
+
 ### Added
 
 - **`uta trilium` reads and writes TriliumNext notes through ETAPI.** `search` runs Trilium's query language with `--limit` and `--parent` (`--json`); `note get` prints a note's metadata and readable text (`--raw`, `--json`); `note create` adds a text note under a parent; `note update` replaces stored content, refusing empty input unless `--allow-empty`; and `note append` adds content without replacing it. `day append` gets or creates a date-addressed day note and appends a timestamped entry; `import` sends a ZIP archive into a parent note; `export` pulls a subtree ZIP in `html`, `markdown` (default) or `share`, to stdout or `-o`. Every content write is verified by reading the note back. Content input comes from `--file` or stdin, sent as stored content unless `--markdown` renders it to the HTML Trilium stores. The instance comes from `[trilium] url` in `uta.toml`; the token is read from the environment variable named by `[trilium] token_env` (default `TRILIUM_API_TOKEN`), and an unset variable sends no `Authorization` header so an authentication-disabled instance works. ETAPI calls carry the shared network ceiling (`UTA_NET_TIMEOUT`). Markdown rendering uses `github.com/yuin/goldmark`; HTML-to-text uses `golang.org/x/net/html` ([decision 0003](docs/decisions/0003-prefer-mature-libraries.md)).
