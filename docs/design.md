@@ -69,7 +69,7 @@ Every command that waits on another machine carries a ceiling, because a stalled
 | `uta skills` | skill sync: pins from `platform.toml`, owners from `uta.toml` |
 | `uta toolchain` | toolchain pin checks |
 | `uta site` | `check`, `e2e`, `e2e-install`, `preview`, `preview-stop` |
-| `uta trilium` | `day append`, `note get`, `search`, `import`, `export` over ETAPI |
+| `uta trilium` | `search`, `note get|create|update|append`, `day append`, `import`, `export` over ETAPI; content writes read back for verification |
 | `uta scratch` | move `.tmp/` entries idle for `--days` to the OS Trash (`--dry-run`) |
 
 `uta kb style [paths...]` is the one verb that also runs outside this workstation:

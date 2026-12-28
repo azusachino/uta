@@ -29,7 +29,7 @@ To build from a checkout, `make build` writes `bin/uta`, and `make install` inst
 | `uta skills` | Sync agent skills pinned to commits |
 | `uta toolchain` | Check that every checkout's tool pins match the shared ones |
 | `uta site` | Preview a documentation site |
-| `uta trilium` | Read and append TriliumNext notes through ETAPI (`day append`, `note get`, `search`, `import`, `export`) |
+| `uta trilium` | Read and write TriliumNext notes through ETAPI (`search`, `note get|create|update|append`, `day append`, `import`, `export`) |
 | `uta scratch` | Move idle entries in the workspace's `.tmp/` to the system Trash |
 | `uta host` | Name the machine this checkout runs on |
 | `uta version`, `uta completion` | Build information and shell completion |

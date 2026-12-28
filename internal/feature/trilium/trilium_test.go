@@ -601,3 +601,224 @@ func TestErrorsAndConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestNoteUpdate(t *testing.T) {
+	var mu sync.Mutex
+	stored := "<p>old</p>"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/etapi/notes/n1/content":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			stored = string(body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/etapi/notes/n1/content":
+			mu.Lock()
+			value := stored
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, value)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	h := newHarness(t, server.URL)
+	file := filepath.Join(t.TempDir(), "note.html")
+	if err := os.WriteFile(file, []byte("<p>new</p>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := h.run(t, "", "note", "update", "n1", "--file", file)
+	if code != cli.ExitOK || stdout != "updated n1, verified\n" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	mu.Lock()
+	if stored != "<p>new</p>" {
+		t.Fatalf("stored = %q", stored)
+	}
+	mu.Unlock()
+
+	code, stdout, stderr = h.run(t, "Hello **x**\n", "note", "update", "n1", "--markdown", "--json")
+	if code != cli.ExitOK {
+		t.Fatalf("markdown code=%d stderr=%q", code, stderr)
+	}
+	tags := "<p>Hello <strong>x</strong></p>"
+	mu.Lock()
+	if stored != tags {
+		t.Fatalf("stored = %q, want %q", stored, tags)
+	}
+	mu.Unlock()
+	var got struct {
+		NoteID   string `json:"noteId"`
+		Bytes    int    `json:"bytes"`
+		Verified bool   `json:"verified"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("json output %q: %v", stdout, err)
+	}
+	if got.NoteID != "n1" || got.Bytes != len(tags) || !got.Verified {
+		t.Fatalf("json = %+v", got)
+	}
+
+	code, _, stderr = h.run(t, "", "note", "update", "n1")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:empty-content") {
+		t.Fatalf("empty code=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = h.run(t, "", "note", "update", "n1", "--allow-empty")
+	if code != cli.ExitOK {
+		t.Fatalf("allow-empty code=%d stderr=%q", code, stderr)
+	}
+	mu.Lock()
+	if stored != "" {
+		t.Fatalf("stored after allow-empty = %q", stored)
+	}
+	mu.Unlock()
+}
+
+func TestNoteUpdateVerificationMismatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			io.WriteString(w, "tampered")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	h := newHarness(t, server.URL)
+	code, _, stderr := h.run(t, "hello", "note", "update", "n1")
+	if code != cli.ExitFail || !strings.Contains(stderr, "trilium:verify-failed") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestNoteCreate(t *testing.T) {
+	var mu sync.Mutex
+	var request map[string]any
+	var stored string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/etapi/create-note":
+			body, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Errorf("create request body %q: %v", body, err)
+			}
+			mu.Lock()
+			request = payload
+			stored, _ = payload["content"].(string)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"note":{"noteId":"new1","title":"My note"},"branch":{"branchId":"b1"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/etapi/notes/new1/content":
+			mu.Lock()
+			value := stored
+			mu.Unlock()
+			io.WriteString(w, value)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	h := newHarness(t, server.URL)
+	file := filepath.Join(t.TempDir(), "note.html")
+	if err := os.WriteFile(file, []byte("<p>hello</p>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := h.run(t, "", "note", "create", "parent1", "--title", "My note", "--file", file)
+	if code != cli.ExitOK || stdout != "created My note (new1) under parent1\n" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	mu.Lock()
+	if request["parentNoteId"] != "parent1" || request["title"] != "My note" || request["type"] != "text" || request["content"] != "<p>hello</p>" {
+		t.Fatalf("create request = %+v", request)
+	}
+	mu.Unlock()
+
+	code, stdout, stderr = h.run(t, "Hi **there**", "note", "create", "parent2", "--title", "Md", "--markdown", "--json")
+	if code != cli.ExitOK {
+		t.Fatalf("markdown code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, `"noteId": "new1"`) {
+		t.Fatalf("json stdout = %q", stdout)
+	}
+	mu.Lock()
+	if stored != "<p>Hi <strong>there</strong></p>" {
+		t.Fatalf("stored = %q", stored)
+	}
+	mu.Unlock()
+
+	code, _, stderr = h.run(t, "", "note", "create", "parent1")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-title") {
+		t.Fatalf("missing title code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestNoteAppend(t *testing.T) {
+	var mu sync.Mutex
+	stored := "<p>old</p>"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/etapi/notes/n1/content":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			stored = string(body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/etapi/notes/n1/content":
+			mu.Lock()
+			value := stored
+			mu.Unlock()
+			io.WriteString(w, value)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	h := newHarness(t, server.URL)
+	code, stdout, stderr := h.run(t, "", "note", "append", "n1", "tail")
+	if code != cli.ExitOK || stdout != "appended to n1, verified\n" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	mu.Lock()
+	if stored != "<p>old</p>\ntail" {
+		t.Fatalf("stored = %q", stored)
+	}
+	mu.Unlock()
+
+	code, stdout, stderr = h.run(t, "More **text**", "note", "append", "n1", "--markdown", "-", "--json")
+	if code != cli.ExitOK {
+		t.Fatalf("markdown code=%d stderr=%q", code, stderr)
+	}
+	var got struct {
+		NoteID   string `json:"noteId"`
+		Bytes    int    `json:"bytes"`
+		Verified bool   `json:"verified"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("json output %q: %v", stdout, err)
+	}
+	expected := "<p>old</p>\ntail\n<p>More <strong>text</strong></p>"
+	mu.Lock()
+	if stored != expected {
+		t.Fatalf("stored = %q", stored)
+	}
+	mu.Unlock()
+	if got.NoteID != "n1" || got.Bytes != len(expected) || !got.Verified {
+		t.Fatalf("json = %+v", got)
+	}
+
+	code, _, stderr = h.run(t, "", "note", "append", "n1")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:empty-text") {
+		t.Fatalf("empty code=%d stderr=%q", code, stderr)
+	}
+}

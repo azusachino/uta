@@ -1,7 +1,7 @@
-// Package trilium implements `uta trilium`: the small set of ETAPI verbs the
-// workstation needs to read and append to TriliumNext notes. The instance URL
-// and token environment variable come from the [trilium] table in uta.toml;
-// writes are limited to appending a day note entry and importing an archive.
+// Package trilium implements `uta trilium`: the ETAPI verbs the workstation
+// needs to read, create, update, append, import and export TriliumNext notes.
+// The instance URL and token environment variable come from the [trilium]
+// table in uta.toml; every content write is verified by reading it back.
 package trilium
 
 import (
@@ -55,13 +55,14 @@ type noteWithBranch struct {
 func Command(env *cli.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "trilium",
-		Short: "Read and append TriliumNext notes through ETAPI",
-		Long: `Read and append TriliumNext notes through ETAPI.
+		Short: "Read and write TriliumNext notes through ETAPI",
+		Long: `Read and write TriliumNext notes through ETAPI.
 
 The instance comes from [trilium] url in uta.toml, and its ETAPI token from the
 environment variable named by [trilium] token_env (default TRILIUM_API_TOKEN).
 An unset token sends no Authorization header, which an instance with
-authentication disabled accepts.`,
+authentication disabled accepts. Content writes are verified by reading the
+affected note back.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if len(args) == 0 {
@@ -108,13 +109,9 @@ The day note is created when it does not exist. With no text, or with "-", the
 entry is read from stdin. The date defaults to today's local date.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			text := strings.Join(args, " ")
-			if len(args) == 0 || (len(args) == 1 && args[0] == "-") {
-				data, err := io.ReadAll(env.Stdin)
-				if err != nil {
-					return &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("trilium:stdin: %w", err)}
-				}
-				text = string(data)
+			text, err := readArgsOrStdin(env, args)
+			if err != nil {
+				return err
 			}
 			if strings.TrimSpace(text) == "" {
 				return &cli.ExitError{
@@ -197,16 +194,19 @@ entry is read from stdin. The date defaults to today's local date.`,
 func noteCommand(env *cli.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "note",
-		Short: "Read one note",
+		Short: "Read and write one note",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return c.Help()
 			}
-			return badArgs(env, "unknown verb %q; available verbs: get", args[0])
+			return badArgs(env, "unknown verb %q; available verbs: get, create, update, append", args[0])
 		},
 	}
 	cmd.AddCommand(noteGetCommand(env))
+	cmd.AddCommand(noteCreateCommand(env))
+	cmd.AddCommand(noteUpdateCommand(env))
+	cmd.AddCommand(noteAppendCommand(env))
 	return cmd
 }
 
@@ -282,6 +282,241 @@ content together.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	cmd.Flags().BoolVar(&raw, "raw", false, "print the stored content without rendering")
+	return cmd
+}
+
+func noteCreateCommand(env *cli.Env) *cobra.Command {
+	var (
+		title    string
+		file     string
+		markdown bool
+		asJSON   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "create <parentNoteId>",
+		Short: "Create a text note under a parent note",
+		Long: `Create a text note under parentNoteId through ETAPI.
+
+Content comes from --file, or from stdin when --file is omitted or "-". Content
+is sent exactly as given unless --markdown renders it to the HTML Trilium
+stores. The created note's content is read back and compared with what was sent.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			titleText := strings.TrimSpace(title)
+			if titleText == "" {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: errors.New("trilium:bad-title: --title is required")}
+			}
+			raw, err := readInput(env, file)
+			if err != nil {
+				return err
+			}
+			content, err := renderIfMarkdown(raw, markdown)
+			if err != nil {
+				return err
+			}
+
+			parentID := args[0]
+			client, err := resolveClient(env)
+			if err != nil {
+				return err
+			}
+			call, err := newCallContext(c.Context(), env, sys.NetworkRequest)
+			if err != nil {
+				return err
+			}
+			defer call.close()
+
+			rawResp, err := client.CreateNote(call.ctx, parentID, titleText, content)
+			if err != nil {
+				return call.fail("create note", err)
+			}
+			var result noteWithBranch
+			if err := decodeJSON(rawResp, &result, "create note"); err != nil {
+				return err
+			}
+			if result.Note.NoteID == "" {
+				return &cli.ExitError{Code: cli.ExitFail, Err: errors.New("trilium:response: create note: response has no noteId")}
+			}
+			persisted, _, err := client.GetNoteContent(call.ctx, result.Note.NoteID)
+			if err != nil {
+				return call.fail("verify created note content", err)
+			}
+			if string(persisted) != content {
+				return &cli.ExitError{
+					Code: cli.ExitFail,
+					Err:  fmt.Errorf("trilium:verify-failed: created %s but the persisted content does not match what was sent", result.Note.NoteID),
+				}
+			}
+
+			if asJSON {
+				return writeRawJSON(env.Stdout, rawResp)
+			}
+			createdTitle := result.Note.Title
+			if createdTitle == "" {
+				createdTitle = titleText
+			}
+			fmt.Fprintf(env.Stdout, "created %s (%s) under %s\n", createdTitle, result.Note.NoteID, parentID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "title of the new note (required)")
+	cmd.Flags().StringVar(&file, "file", "", "content file, or - for stdin (default stdin)")
+	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the ETAPI create response as JSON")
+	return cmd
+}
+
+func noteUpdateCommand(env *cli.Env) *cobra.Command {
+	var (
+		file       string
+		markdown   bool
+		allowEmpty bool
+		asJSON     bool
+	)
+	cmd := &cobra.Command{
+		Use:   "update <noteId>",
+		Short: "Replace a note's stored content",
+		Long: `Replace a note's content through ETAPI and verify it by reading it back.
+
+Content comes from --file, or from stdin when --file is omitted or "-". Content
+is sent exactly as given unless --markdown renders it to the HTML Trilium
+stores. Empty input is refused unless --allow-empty is passed.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			raw, err := readInput(env, file)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(raw) == "" && !allowEmpty {
+				return &cli.ExitError{
+					Code: cli.ExitUsage,
+					Err:  errors.New("trilium:empty-content: update content is empty; pass --allow-empty to clear the note"),
+				}
+			}
+			content, err := renderIfMarkdown(raw, markdown)
+			if err != nil {
+				return err
+			}
+
+			noteID := args[0]
+			client, err := resolveClient(env)
+			if err != nil {
+				return err
+			}
+			call, err := newCallContext(c.Context(), env, sys.NetworkRequest)
+			if err != nil {
+				return err
+			}
+			defer call.close()
+
+			if err := client.PutNoteContent(call.ctx, noteID, content); err != nil {
+				return call.fail("update note content", err)
+			}
+			persisted, _, err := client.GetNoteContent(call.ctx, noteID)
+			if err != nil {
+				return call.fail("verify updated note content", err)
+			}
+			if string(persisted) != content {
+				return &cli.ExitError{
+					Code: cli.ExitFail,
+					Err:  fmt.Errorf("trilium:verify-failed: wrote %s but the persisted content does not match what was sent", noteID),
+				}
+			}
+
+			if asJSON {
+				return cli.WriteJSON(env.Stdout, struct {
+					NoteID   string `json:"noteId"`
+					Bytes    int    `json:"bytes"`
+					Verified bool   `json:"verified"`
+				}{NoteID: noteID, Bytes: len(content), Verified: true})
+			}
+			fmt.Fprintf(env.Stdout, "updated %s, verified\n", noteID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&file, "file", "", "content file, or - for stdin (default stdin)")
+	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "allow replacing the content with empty input")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
+	return cmd
+}
+
+func noteAppendCommand(env *cli.Env) *cobra.Command {
+	var (
+		markdown bool
+		asJSON   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "append <noteId> [text|-]",
+		Short: "Append content to a note without replacing it",
+		Long: `Append content to the end of a note through ETAPI and verify it by reading it back.
+
+With no text after noteId, or with "-", content is read from stdin. Content is
+sent exactly as given unless --markdown renders it to the HTML Trilium stores.
+The existing content stays in place and the new content follows on a new line.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			raw, err := readArgsOrStdin(env, args[1:])
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(raw) == "" {
+				return &cli.ExitError{
+					Code: cli.ExitUsage,
+					Err:  errors.New("trilium:empty-text: append needs content on the command line or stdin"),
+				}
+			}
+			content, err := renderIfMarkdown(raw, markdown)
+			if err != nil {
+				return err
+			}
+
+			noteID := args[0]
+			client, err := resolveClient(env)
+			if err != nil {
+				return err
+			}
+			call, err := newCallContext(c.Context(), env, sys.NetworkRequest)
+			if err != nil {
+				return err
+			}
+			defer call.close()
+
+			existingBytes, _, err := client.GetNoteContent(call.ctx, noteID)
+			if err != nil {
+				return call.fail("get note content", err)
+			}
+			updated := content
+			if existing := string(existingBytes); existing != "" {
+				updated = existing + "\n" + content
+			}
+			if err := client.PutNoteContent(call.ctx, noteID, updated); err != nil {
+				return call.fail("append note content", err)
+			}
+			persisted, _, err := client.GetNoteContent(call.ctx, noteID)
+			if err != nil {
+				return call.fail("verify appended note content", err)
+			}
+			if string(persisted) != updated {
+				return &cli.ExitError{
+					Code: cli.ExitFail,
+					Err:  fmt.Errorf("trilium:verify-failed: wrote %s but the persisted content does not match what was sent", noteID),
+				}
+			}
+
+			if asJSON {
+				return cli.WriteJSON(env.Stdout, struct {
+					NoteID   string `json:"noteId"`
+					Bytes    int    `json:"bytes"`
+					Verified bool   `json:"verified"`
+				}{NoteID: noteID, Bytes: len(updated), Verified: true})
+			}
+			fmt.Fprintf(env.Stdout, "appended to %s, verified\n", noteID)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	return cmd
 }
 
@@ -467,6 +702,42 @@ written to stdout unless -o names a file; "-" also means stdout.`,
 	cmd.Flags().StringVar(&format, "format", "markdown", "export format: html, markdown or share")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "write the archive to this file instead of stdout")
 	return cmd
+}
+
+// readInput reads content from path, or from stdin when path is empty or "-".
+func readInput(env *cli.Env, path string) (string, error) {
+	if path == "" || path == "-" {
+		data, err := io.ReadAll(env.Stdin)
+		if err != nil {
+			return "", &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("trilium:stdin: %w", err)}
+		}
+		return string(data), nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", &cli.ExitError{Code: cli.ExitUsage, Err: fmt.Errorf("trilium:read: %w", err)}
+	}
+	return string(data), nil
+}
+
+// readArgsOrStdin joins positional text or reads stdin when there is no text
+// or the single argument is "-".
+func readArgsOrStdin(env *cli.Env, args []string) (string, error) {
+	if len(args) == 0 || (len(args) == 1 && args[0] == "-") {
+		return readInput(env, "")
+	}
+	return strings.Join(args, " "), nil
+}
+
+func renderIfMarkdown(raw string, markdown bool) (string, error) {
+	if !markdown {
+		return raw, nil
+	}
+	rendered, err := markdownToHTML(raw)
+	if err != nil {
+		return "", &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("trilium:render: %w", err)}
+	}
+	return rendered, nil
 }
 
 func resolveClient(env *cli.Env) (*Client, error) {

@@ -120,6 +120,22 @@ func (c *Client) Search(ctx context.Context, params url.Values) ([]byte, error) 
 	return data, err
 }
 
+// CreateNote creates a text note under parentID and returns the ETAPI
+// NoteWithBranch response.
+func (c *Client) CreateNote(ctx context.Context, parentID, title, content string) ([]byte, error) {
+	payload, err := json.Marshal(struct {
+		ParentNoteID string `json:"parentNoteId"`
+		Title        string `json:"title"`
+		Type         string `json:"type"`
+		Content      string `json:"content"`
+	}{ParentNoteID: parentID, Title: title, Type: "text", Content: content})
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := c.request(ctx, http.MethodPost, "/create-note", nil, payload, "application/json", "application/json")
+	return data, err
+}
+
 func (c *Client) GetNote(ctx context.Context, noteID string) ([]byte, error) {
 	data, _, err := c.request(ctx, http.MethodGet, "/notes/"+url.PathEscape(noteID), nil, nil, "", "application/json")
 	return data, err
