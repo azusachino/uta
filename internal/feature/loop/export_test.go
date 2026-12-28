@@ -14,3 +14,10 @@ func SetTimingForTest(trustOut, trustPoll, idle time.Duration) func() {
 		idleGrace = prevIdle
 	}
 }
+
+// SetAgentTurnPollForTest overrides how often a block wait reads the program status and returns a restore func.
+func SetAgentTurnPollForTest(poll time.Duration) func() {
+	prev := agentTurnPoll
+	agentTurnPoll = poll
+	return func() { agentTurnPoll = prev }
+}

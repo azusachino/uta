@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/azusachino/uta/internal/agent"
 	"github.com/azusachino/uta/internal/cli"
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/rex"
@@ -52,6 +53,63 @@ func trustBlocked(ctx context.Context, client *rex.Client, terminals []looppkg.T
 	return "", false
 }
 
+// agentTurnPoll is how often a block wait reads the block's program status.
+var agentTurnPoll = 5 * time.Second
+
+// waitOnBlock waits for a block's command to exit or, when the block runs an interactive agent,
+// for the agent's turn to end. An agent never exits by itself, so waiting only for the exit
+// outlives the work forever. The agent's block stays open: its session is still usable.
+func waitOnBlock(ctx context.Context, env *cli.Env, client *rex.Client, id string) error {
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type exit struct {
+		code int
+		err  error
+	}
+	exited := make(chan exit, 1)
+	go func() {
+		code, err := client.WaitBlock(watchCtx, id)
+		exited <- exit{code, err}
+	}()
+
+	turnOver := make(chan struct{})
+	go func() {
+		// A rex error here only ends this watch: the exit wait reports it.
+		for agent.WaitSettled(watchCtx, client, id, agentTurnPoll) == nil {
+			if !pausedOnBackgroundTask(watchCtx, client, id) {
+				close(turnOver)
+				return
+			}
+		}
+	}()
+
+	select {
+	case e := <-exited:
+		if e.err != nil {
+			return mustRex(env, e.err)
+		}
+		return settleBlock(ctx, env, client, id, e.code)
+	case <-turnOver:
+		_, err := fmt.Fprintf(env.Stdout, "%s: %s; the agent's turn is over and its block stays open: uta loop read %s, then uta loop kill %s\n", id, agentState(ctx, client, id), id, id)
+		return err
+	}
+}
+
+// agentState is the block's program status as the board writes it, such as pi:done.
+func agentState(ctx context.Context, client *rex.Client, id string) string {
+	recs, err := client.BlockProgramStatus(ctx, id)
+	if err != nil {
+		return "unknown"
+	}
+	for _, r := range recs {
+		if r.State != "" {
+			return r.App + ":" + r.State
+		}
+	}
+	return "unknown"
+}
+
 type idleExpiry struct {
 	block  string
 	seq    int
@@ -74,7 +132,9 @@ print the last lines of its screen, then close the block. A passing block prints
 <root>/.tmp/loop/gates/<block-id>.log, closes the block and prints
 <id> exited <n>; block closed; screen saved to <path> on stderr, so no window
 is left behind; when the screen cannot be captured or saved the block stays open
-and says why. Either way it exits with the command's own code. A block wait takes
+and says why. Either way it exits with the command's own code. A block running an
+interactive agent never exits, so the wait ends with the agent's turn instead: it
+prints <id>: <app>:<state>, exits 0 and leaves the block open. A block wait takes
 neither --run nor --timeout.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -86,7 +146,7 @@ neither --run nor --timeout.`,
 				if _, err := needRex(env); err != nil {
 					return err
 				}
-				return waitAndSettle(c.Context(), env, newRexClient(env), args[0])
+				return waitOnBlock(c.Context(), env, newRexClient(env), args[0])
 			}
 			if !positiveIntRe.MatchString(timeout) {
 				fmt.Fprintf(env.Stderr, "wait:bad-timeout: --timeout must be a positive integer of seconds (got %q)\n", timeout)

@@ -108,6 +108,8 @@ A `RECEIPT: <path>` pointer to a JSON file works the same way in `capture`. On a
 
 The gate log lives under the workstation root (`--root`/`UTA_ROOT`, else the nearest root found from the working directory), never under a home directory or `/tmp`, so a run's evidence sits beside its other records and `prune` never has to reason about it.
 
+When the block runs an interactive agent, its command never exits, so `uta loop wait <block-id>` also polls the block's program status every `5s` and ends once the agent's turn is over (not `working` or `running`, and no background task of its own in the footer). It then prints `<id>: <app>:<state>`, exits `0` and leaves the block open, because the session can still take a `send`. To watch several lanes, use `uta loop wait --run <task>`.
+
 The exit code comes from the block's process record, not from `rex wait`'s own status: in rex 1.0.1, `rex wait` also returns the child's status, but uses `1` for a block that closed before reporting and `3` for a target it cannot find, which a caller cannot tell from a real exit code.
 
 ## Closing a run

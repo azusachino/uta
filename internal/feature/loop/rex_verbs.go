@@ -542,6 +542,11 @@ func waitAndSettle(ctx context.Context, env *cli.Env, client *rex.Client, id str
 	if err != nil {
 		return mustRex(env, err)
 	}
+	return settleBlock(ctx, env, client, id, code)
+}
+
+// settleBlock prints, saves and closes a block whose command has exited with code.
+func settleBlock(ctx context.Context, env *cli.Env, client *rex.Client, id string, code int) error {
 	screen, screenErr := client.Capture(ctx, id)
 	if screenErr == nil {
 		lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
@@ -554,7 +559,7 @@ func waitAndSettle(ctx context.Context, env *cli.Env, client *rex.Client, id str
 		if err := client.CloseBlock(ctx, id); err != nil {
 			return mustRex(env, err)
 		}
-		_, err = fmt.Fprintf(env.Stdout, "%s exited 0; block closed\n", id)
+		_, err := fmt.Fprintf(env.Stdout, "%s exited 0; block closed\n", id)
 		return err
 	}
 	path, saveErr := saveGateScreen(env, id, screen, screenErr)

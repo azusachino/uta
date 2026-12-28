@@ -8,6 +8,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 - **`uta trilium` treats stored HTML as an explicit content mode.** Trilium stores text notes as HTML, so `note get` now accepts `--html` as the clear alias for `--raw`, `day append` accepts `--html` to append an HTML fragment instead of rendering Markdown, and `note create`, `note update` and `note append` accept `--html` to state that their input is stored HTML exactly as given. On the note write verbs HTML remains the default and `--html` and `--markdown` cannot be combined; `day append` still renders Markdown by default. Every write keeps the existing read-back verification.
 
+### Fixed
+
+- **`uta loop wait <block-id>` ends when an agent's turn ends.** It waited only for the block's command to exit, and an interactive agent never exits, so a lead waiting on a finished `pi` lane hung until the owner stepped in (measured 2026-12-28). When the block reports a program status, the wait now also ends once that turn is over and no background task of its own still runs: it prints `<id>: <app>:<state>`, exits `0` and leaves the block open. A block without a status, such as a gate, is waited on as before.
+
 ## 0.6.1 — 2026-12-28
 
 ### Added

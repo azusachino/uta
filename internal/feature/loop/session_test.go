@@ -6,9 +6,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/azusachino/uta/internal/cli"
+	"github.com/azusachino/uta/internal/feature/loop"
 	looppkg "github.com/azusachino/uta/internal/loop"
 	"github.com/azusachino/uta/internal/sys"
 )
@@ -151,6 +154,46 @@ func TestWaitBlockID(t *testing.T) {
 			}
 		})
 	}
+
+	// 2026-12-28: a lead waited on a pi block by ID and never returned, because pi had
+	// finished its turn but an interactive agent does not exit.
+	t.Run("an agent's block ends the wait with its turn and stays open", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", "block:lead")
+		t.Cleanup(loop.SetAgentTurnPollForTest(time.Millisecond))
+		ws := makeFakeWorkstation(t)
+		base := sessionFakeRex("0")
+		var polls, captures atomic.Int32
+		fake := &sys.FakeRunner{Handler: func(ctx context.Context, cmd sys.Cmd) (sys.Result, error) {
+			switch {
+			case cmd.Args[0] == "wait":
+				select {
+				case <-ctx.Done():
+					return sys.Result{}, ctx.Err()
+				case <-time.After(5 * time.Second):
+					return sys.Result{}, nil // the regression: only the exit ends the wait
+				}
+			case cmd.Args[0] == "capture" && captures.Add(1) == 1:
+				return sys.Result{Stdout: "bg 1 running · Shift↓\n"}, nil // its own task still runs
+			case len(cmd.Args) >= 5 && cmd.Args[4] == "program_status":
+				state := "done"
+				if polls.Add(1) == 1 {
+					state = "working"
+				}
+				return sys.Result{Stdout: `{"records":[{"app":"pi","state":"` + state + `"}]}`}, nil
+			}
+			return base.Handler(ctx, cmd)
+		}}
+		code, stdout, stderr := runLoopCmd(&cli.Env{Runner: fake, RootDir: ws}, "wait", "block:42")
+		if code != 0 || !strings.Contains(stdout, "block:42: pi:done; the agent's turn is over") {
+			t.Fatalf("code = %d stdout = %q stderr = %q", code, stdout, stderr)
+		}
+		if captures.Load() < 2 {
+			t.Fatalf("captures = %d, want the paused turn checked again", captures.Load())
+		}
+		if got := closedBlocks(fake.Calls()); len(got) != 0 {
+			t.Fatalf("closed = %v, want the agent's block left open", got)
+		}
+	})
 
 	t.Run("a block wait refuses --timeout", func(t *testing.T) {
 		t.Setenv("REX_BLOCK", "block:lead")
