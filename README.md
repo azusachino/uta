@@ -29,6 +29,7 @@ To build from a checkout, `make build` writes `bin/uta`, and `make install` inst
 | `uta skills` | Sync agent skills pinned to commits |
 | `uta toolchain` | Check that every checkout's tool pins match the shared ones |
 | `uta site` | Preview a documentation site |
+| `uta trilium` | Read and append TriliumNext notes through ETAPI (`day append`, `note get`, `search`, `import`, `export`) |
 | `uta scratch` | Move idle entries in the workspace's `.tmp/` to the system Trash |
 | `uta host` | Name the machine this checkout runs on |
 | `uta version`, `uta completion` | Build information and shell completion |
@@ -82,6 +83,8 @@ A key the root file declares overrides the same key in the user's file, and a ke
 | `toolchain.shared` | string | none | The shared mise config every checkout's pins are compared with, relative to the root or to the `repo` checkout; `uta toolchain check` refuses a root that names none |
 | `toolchain.exceptions` | table of strings | none | `"<repo>:<tool>" = "<reason>"` for a pin allowed to differ from the shared one, and the reason it may |
 | `skills.owners` | list of strings | none | GitHub owners whose skill sources the workspace maintains: their HEAD needs no cooldown, and with none set every remote source waits it out |
+| `trilium.url` | string | none | Base URL of the TriliumNext instance `uta trilium` calls; missing is a usage error |
+| `trilium.token_env` | string | `TRILIUM_API_TOKEN` | Environment variable holding the ETAPI token; an unset variable sends no `Authorization` header |
 
 A `[site.<id>]` entry merges field by field and its verbs per verb, so the root file can override `dir` and add an `e2e` target without repeating the rest.
 

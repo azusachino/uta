@@ -45,12 +45,14 @@ func UserDir(home, xdgConfigHome string) string {
 // Paths returns the settings files to layer for name, lowest precedence first:
 // the user's under userDir, then the workstation root's under .config/uta. A
 // file that is not there is skipped by Decode and Load, so a machine may set a
-// value the root never mentions, or the other way round.
+// value the root never mentions, or the other way round. An empty root skips
+// the workspace layer, so a general command works outside a workspace.
 func Paths(userDir, root, name string) []string {
-	return []string{
-		filepath.Join(userDir, name),
-		filepath.Join(root, ".config", Dir, name),
+	paths := []string{filepath.Join(userDir, name)}
+	if root != "" {
+		paths = append(paths, filepath.Join(root, ".config", Dir, name))
 	}
+	return paths
 }
 
 // Settings is the whole of uta.toml. SiteOrder carries the [site.*] ids in file
@@ -59,8 +61,24 @@ type Settings struct {
 	Site      map[string]Site `toml:"site"`
 	Toolchain Toolchain       `toml:"toolchain"`
 	Skills    Skills          `toml:"skills"`
+	Trilium   Trilium         `toml:"trilium"`
 	SiteOrder []string        `toml:"-"`
 }
+
+// Trilium holds the [trilium] table: the instance `uta trilium` calls and the
+// environment variable that carries its ETAPI token. The URL has no default
+// because no setup belongs in the binary; a missing URL is a usage error. An
+// empty token_env means the default TRILIUM_API_TOKEN, and an unset variable
+// sends no Authorization header, which an instance with authentication
+// disabled accepts.
+type Trilium struct {
+	URL      string `toml:"url"`
+	TokenEnv string `toml:"token_env"`
+}
+
+// DefaultTriliumTokenEnv is the environment variable `uta trilium` reads when
+// [trilium] token_env declares none.
+const DefaultTriliumTokenEnv = "TRILIUM_API_TOKEN"
 
 // Site is one [site.<id>] entry: a site `uta site` checks, builds and previews
 // from its own directory. Every path is relative to the entry's base, the root
@@ -275,6 +293,13 @@ func (s *Settings) merge(l layer) {
 	if l.has("skills", "owners") {
 		s.Skills.Owners = l.settings.Skills.Owners
 	}
+
+	if l.has("trilium", "url") {
+		s.Trilium.URL = l.settings.Trilium.URL
+	}
+	if l.has("trilium", "token_env") {
+		s.Trilium.TokenEnv = l.settings.Trilium.TokenEnv
+	}
 }
 
 // mergeSite overrides the fields of one site that this layer declared. Verbs are
@@ -345,4 +370,8 @@ func (s *Settings) normalize() {
 	s.Toolchain.Exceptions = exceptions
 
 	s.Skills.Owners = slices.Clone(s.Skills.Owners)
+
+	if s.Trilium.TokenEnv == "" {
+		s.Trilium.TokenEnv = DefaultTriliumTokenEnv
+	}
 }

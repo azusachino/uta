@@ -280,6 +280,49 @@ func TestPaths(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Paths = %v, want %v", got, want)
 	}
+
+	withoutRoot := Paths("/cfg/uta", "", "uta.toml")
+	if want := []string{filepath.Join("/cfg/uta", "uta.toml")}; !reflect.DeepEqual(withoutRoot, want) {
+		t.Fatalf("Paths without root = %v, want %v", withoutRoot, want)
+	}
+}
+
+func TestLoadTriliumLayers(t *testing.T) {
+	f := newFixture(t)
+	f.writeUser(t, "[trilium]\nurl = \"https://user.example\"\ntoken_env = \"USER_TOKEN\"\n")
+	f.writeRoot(t, "[trilium]\nurl = \"https://root.example\"\n")
+
+	cfg, err := load(t, f)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Trilium.URL; got != "https://root.example" {
+		t.Fatalf("trilium url = %q, want the root layer's", got)
+	}
+	if got := cfg.Trilium.TokenEnv; got != "USER_TOKEN" {
+		t.Fatalf("trilium token_env = %q, want the user layer's", got)
+	}
+
+	empty := newFixture(t)
+	cfg, err = load(t, empty)
+	if err != nil {
+		t.Fatalf("Load empty: %v", err)
+	}
+	if cfg.Trilium.URL != "" {
+		t.Fatalf("trilium url = %q, want empty", cfg.Trilium.URL)
+	}
+	if got := cfg.Trilium.TokenEnv; got != DefaultTriliumTokenEnv {
+		t.Fatalf("trilium token_env = %q, want %q", got, DefaultTriliumTokenEnv)
+	}
+}
+
+func TestLoadTriliumRejectsUnknownKey(t *testing.T) {
+	f := newFixture(t)
+	f.writeRoot(t, "[trilium]\nurl = \"https://x.example\"\ntoken = \"nope\"\n")
+	_, err := load(t, f)
+	if err == nil || !strings.Contains(err.Error(), "trilium.token") {
+		t.Fatalf("Load err = %v, want the unknown key named", err)
+	}
 }
 
 // TestDecodeLayers pins the generic path another uta-owned file reuses.

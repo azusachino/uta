@@ -11,7 +11,9 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/term v0.48.0
+	github.com/yuin/goldmark v1.8.8
+	golang.org/x/net v0.65.0
+	golang.org/x/term v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -34,7 +36,7 @@ require (
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 retract [v0.2.3, v0.3.0] // published before the configuration rework

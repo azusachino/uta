@@ -26,6 +26,8 @@ uta's first slice allowed no dependencies beyond `cobra` and `BurntSushi/toml`. 
 | `golang.org/x/term` | The terminal probe in `internal/tui`; a file-mode check cannot tell a tty from `/dev/null` |
 | `charm.land/bubbletea/v2` | The live `uta loop board` model and the picker; an Elm-style loop keeps refresh, keys and rendering out of the command |
 | `charm.land/bubbles/v2` | The picker's filterable list: fuzzy filtering, paging and a key map we would otherwise reimplement |
+| `github.com/yuin/goldmark` | Rendering Markdown to the HTML Trilium stores for `uta trilium day append` |
+| `golang.org/x/net/html` | Converting Trilium's stored HTML to plain text in `uta trilium note get` |
 | `text/tabwriter` (stdlib) | Column-aligned tables (`internal/table`) |
 
 ## Replacements made

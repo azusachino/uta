@@ -14,6 +14,7 @@ import (
 	"github.com/azusachino/uta/internal/feature/site"
 	"github.com/azusachino/uta/internal/feature/skills"
 	"github.com/azusachino/uta/internal/feature/toolchain"
+	"github.com/azusachino/uta/internal/feature/trilium"
 	"github.com/azusachino/uta/internal/feature/version"
 	"github.com/spf13/cobra"
 )
@@ -36,5 +37,6 @@ var features = []Feature{
 	scratch.Command,
 	skills.Command,
 	toolchain.Command,
+	trilium.Command,
 	site.Command,
 }
