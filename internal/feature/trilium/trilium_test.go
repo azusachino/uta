@@ -238,6 +238,10 @@ func TestNoteGetPlainRawJSONAndAuth(t *testing.T) {
 	if code != cli.ExitOK || stdout != `<h1>Title</h1><p>first &amp; second</p>` {
 		t.Fatalf("raw code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
+	code, stdout, stderr = h.run(t, "", "note", "get", "--html", "n1")
+	if code != cli.ExitOK || stdout != `<h1>Title</h1><p>first &amp; second</p>` {
+		t.Fatalf("html code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
 
 	code, stdout, stderr = h.run(t, "", "note", "get", "--json", "n1")
 	if code != cli.ExitOK {
@@ -260,6 +264,10 @@ func TestNoteGetPlainRawJSONAndAuth(t *testing.T) {
 	code, _, stderr = h.run(t, "", "note", "get", "--json", "--raw", "n1")
 	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-flags") {
 		t.Fatalf("bad flags code=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = h.run(t, "", "note", "get", "--json", "--html", "n1")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-flags") {
+		t.Fatalf("json+html code=%d stderr=%q", code, stderr)
 	}
 
 	// A configured token env is sent raw, as ETAPI expects.
@@ -640,6 +648,20 @@ func TestNoteUpdate(t *testing.T) {
 	}
 	mu.Unlock()
 
+	code, _, stderr = h.run(t, `<p>raw <b>html</b></p>`, "note", "update", "n1", "--html")
+	if code != cli.ExitOK {
+		t.Fatalf("html code=%d stderr=%q", code, stderr)
+	}
+	mu.Lock()
+	if stored != `<p>raw <b>html</b></p>` {
+		t.Fatalf("stored after --html = %q", stored)
+	}
+	mu.Unlock()
+	code, _, stderr = h.run(t, "x", "note", "update", "n1", "--html", "--markdown")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-flags") {
+		t.Fatalf("html+markdown code=%d stderr=%q", code, stderr)
+	}
+
 	code, stdout, stderr = h.run(t, "Hello **x**\n", "note", "update", "n1", "--markdown", "--json")
 	if code != cli.ExitOK {
 		t.Fatalf("markdown code=%d stderr=%q", code, stderr)
@@ -756,6 +778,20 @@ func TestNoteCreate(t *testing.T) {
 	}
 	mu.Unlock()
 
+	code, _, stderr = h.run(t, `<p>raw <i>html</i></p>`, "note", "create", "parent3", "--title", "Raw", "--html")
+	if code != cli.ExitOK {
+		t.Fatalf("html code=%d stderr=%q", code, stderr)
+	}
+	mu.Lock()
+	if stored != `<p>raw <i>html</i></p>` {
+		t.Fatalf("stored after --html = %q", stored)
+	}
+	mu.Unlock()
+	code, _, stderr = h.run(t, "x", "note", "create", "parent3", "--title", "Raw", "--html", "--markdown")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-flags") {
+		t.Fatalf("html+markdown code=%d stderr=%q", code, stderr)
+	}
+
 	code, _, stderr = h.run(t, "", "note", "create", "parent1")
 	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-title") {
 		t.Fatalf("missing title code=%d stderr=%q", code, stderr)
@@ -817,8 +853,57 @@ func TestNoteAppend(t *testing.T) {
 		t.Fatalf("json = %+v", got)
 	}
 
+	code, _, stderr = h.run(t, "<span>raw</span>", "note", "append", "n1", "--html")
+	if code != cli.ExitOK {
+		t.Fatalf("html code=%d stderr=%q", code, stderr)
+	}
+	mu.Lock()
+	if stored != expected+"\n<span>raw</span>" {
+		t.Fatalf("stored after --html = %q", stored)
+	}
+	mu.Unlock()
+	code, _, stderr = h.run(t, "x", "note", "append", "n1", "--html", "--markdown")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:bad-flags") {
+		t.Fatalf("html+markdown code=%d stderr=%q", code, stderr)
+	}
+
 	code, _, stderr = h.run(t, "", "note", "append", "n1")
 	if code != cli.ExitUsage || !strings.Contains(stderr, "trilium:empty-text") {
 		t.Fatalf("empty code=%d stderr=%q", code, stderr)
 	}
+}
+
+func TestDayAppendHTML(t *testing.T) {
+	var mu sync.Mutex
+	var content string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/etapi/calendar/days/"):
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"noteId":"day1","title":"day","type":"text"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/etapi/notes/day1/content":
+			io.WriteString(w, content)
+		case r.Method == http.MethodPut && r.URL.Path == "/etapi/notes/day1/content":
+			body, _ := io.ReadAll(r.Body)
+			content = string(body)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	h := newHarness(t, server.URL)
+	h.now = time.Date(2026, 12, 14, 9, 30, 0, 0, time.Local)
+	code, _, stderr := h.run(t, `<p>raw <em>html</em></p>`, "day", "append", "--html")
+	if code != cli.ExitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	mu.Lock()
+	if !strings.Contains(content, "<p><strong>09:30</strong></p>\n<p>raw <em>html</em></p>") {
+		t.Fatalf("content = %q, want raw entry", content)
+	}
+	mu.Unlock()
 }

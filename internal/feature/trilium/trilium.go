@@ -98,6 +98,7 @@ func dayCommand(env *cli.Env) *cobra.Command {
 func dayAppendCommand(env *cli.Env) *cobra.Command {
 	var (
 		date   string
+		asHTML bool
 		asJSON bool
 	)
 	cmd := &cobra.Command{
@@ -106,7 +107,8 @@ func dayAppendCommand(env *cli.Env) *cobra.Command {
 		Long: `Append a timestamped Markdown entry to a date-addressed day note.
 
 The day note is created when it does not exist. With no text, or with "-", the
-entry is read from stdin. The date defaults to today's local date.`,
+entry is read from stdin. The date defaults to today's local date. The entry is
+rendered from Markdown unless --html sends it as stored HTML.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			text, err := readArgsOrStdin(env, args)
@@ -128,9 +130,13 @@ entry is read from stdin. The date defaults to today's local date.`,
 				return &cli.ExitError{Code: cli.ExitUsage, Err: fmt.Errorf("trilium:bad-date: %w", err)}
 			}
 
-			fragment, err := markdownToHTML(text)
-			if err != nil {
-				return &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("trilium:render: %w", err)}
+			fragment := text
+			if !asHTML {
+				rendered, err := markdownToHTML(text)
+				if err != nil {
+					return &cli.ExitError{Code: cli.ExitFail, Err: fmt.Errorf("trilium:render: %w", err)}
+				}
+				fragment = rendered
 			}
 			entry := fmt.Sprintf("<p><strong>%s</strong></p>\n%s", now.Format("15:04"), fragment)
 
@@ -187,6 +193,7 @@ entry is read from stdin. The date defaults to today's local date.`,
 		},
 	}
 	cmd.Flags().StringVar(&date, "date", "", "day note date in YYYY-MM-DD (default today)")
+	cmd.Flags().BoolVar(&asHTML, "html", false, "send the entry as stored HTML instead of rendering Markdown")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	return cmd
 }
@@ -214,21 +221,22 @@ func noteGetCommand(env *cli.Env) *cobra.Command {
 	var (
 		asJSON bool
 		raw    bool
+		asHTML bool
 	)
 	cmd := &cobra.Command{
 		Use:   "get <noteId>",
 		Short: "Read a note's metadata and content",
 		Long: `Read one note's metadata and content by noteId.
 
-A text note's stored HTML is rendered as plain text by default. --raw prints the
-stored content exactly as Trilium returns it, and --json prints the metadata and
-content together.`,
+A text note's stored HTML is rendered as plain text by default. --html prints
+the stored content exactly as Trilium returns it (--raw is the equivalent alias),
+and --json prints the metadata and content together.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			if asJSON && raw {
+			if asJSON && (raw || asHTML) {
 				return &cli.ExitError{
 					Code: cli.ExitUsage,
-					Err:  errors.New("trilium:bad-flags: --json and --raw cannot be combined"),
+					Err:  errors.New("trilium:bad-flags: --json cannot be combined with --html or --raw"),
 				}
 			}
 			client, err := resolveClient(env)
@@ -261,7 +269,7 @@ content together.`,
 					Content string          `json:"content"`
 				}{Note: json.RawMessage(rawNote), Content: string(content)})
 			}
-			if raw {
+			if raw || asHTML {
 				if _, err := env.Stdout.Write(content); err != nil {
 					return &cli.ExitError{Code: cli.ExitFail, Err: err}
 				}
@@ -282,6 +290,7 @@ content together.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	cmd.Flags().BoolVar(&raw, "raw", false, "print the stored content without rendering")
+	cmd.Flags().BoolVar(&asHTML, "html", false, "print the stored HTML content without rendering (alias for --raw)")
 	return cmd
 }
 
@@ -290,6 +299,7 @@ func noteCreateCommand(env *cli.Env) *cobra.Command {
 		title    string
 		file     string
 		markdown bool
+		asHTML   bool
 		asJSON   bool
 	)
 	cmd := &cobra.Command{
@@ -298,10 +308,14 @@ func noteCreateCommand(env *cli.Env) *cobra.Command {
 		Long: `Create a text note under parentNoteId through ETAPI.
 
 Content comes from --file, or from stdin when --file is omitted or "-". Content
-is sent exactly as given unless --markdown renders it to the HTML Trilium
-stores. The created note's content is read back and compared with what was sent.`,
+is stored as HTML exactly as given (--html states that explicitly) unless
+--markdown renders Markdown to HTML; the two flags cannot be combined. The
+created note's content is read back and compared with what was sent.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if asHTML && markdown {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: errors.New("trilium:bad-flags: --html and --markdown cannot be combined")}
+			}
 			titleText := strings.TrimSpace(title)
 			if titleText == "" {
 				return &cli.ExitError{Code: cli.ExitUsage, Err: errors.New("trilium:bad-title: --title is required")}
@@ -362,6 +376,7 @@ stores. The created note's content is read back and compared with what was sent.
 	cmd.Flags().StringVar(&title, "title", "", "title of the new note (required)")
 	cmd.Flags().StringVar(&file, "file", "", "content file, or - for stdin (default stdin)")
 	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&asHTML, "html", false, "send input as stored HTML exactly (the default)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the ETAPI create response as JSON")
 	return cmd
 }
@@ -370,6 +385,7 @@ func noteUpdateCommand(env *cli.Env) *cobra.Command {
 	var (
 		file       string
 		markdown   bool
+		asHTML     bool
 		allowEmpty bool
 		asJSON     bool
 	)
@@ -379,10 +395,14 @@ func noteUpdateCommand(env *cli.Env) *cobra.Command {
 		Long: `Replace a note's content through ETAPI and verify it by reading it back.
 
 Content comes from --file, or from stdin when --file is omitted or "-". Content
-is sent exactly as given unless --markdown renders it to the HTML Trilium
-stores. Empty input is refused unless --allow-empty is passed.`,
+is stored as HTML exactly as given (--html states that explicitly) unless
+--markdown renders Markdown to HTML; the two flags cannot be combined. Empty
+input is refused unless --allow-empty is passed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if asHTML && markdown {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: errors.New("trilium:bad-flags: --html and --markdown cannot be combined")}
+			}
 			raw, err := readInput(env, file)
 			if err != nil {
 				return err
@@ -436,6 +456,7 @@ stores. Empty input is refused unless --allow-empty is passed.`,
 	}
 	cmd.Flags().StringVar(&file, "file", "", "content file, or - for stdin (default stdin)")
 	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&asHTML, "html", false, "send input as stored HTML exactly (the default)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "allow replacing the content with empty input")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	return cmd
@@ -444,6 +465,7 @@ stores. Empty input is refused unless --allow-empty is passed.`,
 func noteAppendCommand(env *cli.Env) *cobra.Command {
 	var (
 		markdown bool
+		asHTML   bool
 		asJSON   bool
 	)
 	cmd := &cobra.Command{
@@ -452,10 +474,14 @@ func noteAppendCommand(env *cli.Env) *cobra.Command {
 		Long: `Append content to the end of a note through ETAPI and verify it by reading it back.
 
 With no text after noteId, or with "-", content is read from stdin. Content is
-sent exactly as given unless --markdown renders it to the HTML Trilium stores.
-The existing content stays in place and the new content follows on a new line.`,
+stored as HTML exactly as given (--html states that explicitly) unless --markdown
+renders Markdown to HTML; the two flags cannot be combined. The existing content
+stays in place and the new content follows on a new line.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if asHTML && markdown {
+				return &cli.ExitError{Code: cli.ExitUsage, Err: errors.New("trilium:bad-flags: --html and --markdown cannot be combined")}
+			}
 			raw, err := readArgsOrStdin(env, args[1:])
 			if err != nil {
 				return err
@@ -516,6 +542,7 @@ The existing content stays in place and the new content follows on a new line.`,
 		},
 	}
 	cmd.Flags().BoolVar(&markdown, "markdown", false, "render input from Markdown to HTML")
+	cmd.Flags().BoolVar(&asHTML, "html", false, "send input as stored HTML exactly (the default)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON object")
 	return cmd
 }

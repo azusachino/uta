@@ -4,6 +4,10 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **`uta trilium` treats stored HTML as an explicit content mode.** Trilium stores text notes as HTML, so `note get` now accepts `--html` as the clear alias for `--raw`, `day append` accepts `--html` to append an HTML fragment instead of rendering Markdown, and `note create`, `note update` and `note append` accept `--html` to state that their input is stored HTML exactly as given. On the note write verbs HTML remains the default and `--html` and `--markdown` cannot be combined; `day append` still renders Markdown by default. Every write keeps the existing read-back verification.
+
 ## 0.6.1 — 2026-12-28
 
 ### Added
