@@ -95,7 +95,7 @@ func describe(env *cli.Env) (report, error) {
 		return report{}, err
 	}
 	rep := report{Host: name, Root: root}
-	if entry, ok := catalog.Hosts[name]; ok {
+	if entry, ok := lookupHost(catalog.Hosts, name); ok {
 		rep.Known = true
 		rep.Machine = entry.Name
 		rep.System = entry.System
@@ -103,6 +103,21 @@ func describe(env *cli.Env) (report, error) {
 		rep.Natives = entry.Natives
 	}
 	return rep, nil
+}
+
+// lookupHost finds the catalog entry for a hostname. An exact match wins. A
+// hostname that carries a DNS domain, which is what macOS prints when HostName
+// is unset, also matches the entry for the label before the first dot.
+func lookupHost(hosts map[string]workstation.Host, name string) (workstation.Host, bool) {
+	if entry, ok := hosts[name]; ok {
+		return entry, true
+	}
+	short, _, found := strings.Cut(name, ".")
+	if !found {
+		return workstation.Host{}, false
+	}
+	entry, ok := hosts[short]
+	return entry, ok
 }
 
 // load resolves the workstation root and reads the catalog the [host.*] table
@@ -134,7 +149,7 @@ means the name is not in [host.*] so the question cannot be answered.`,
 			if err != nil {
 				return err
 			}
-			if rep.Host == want {
+			if want == rep.Host || (rep.Known && want == rep.Machine) {
 				fmt.Fprintf(env.Stdout, "host: this machine is %s\n", want)
 				return nil
 			}

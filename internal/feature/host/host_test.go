@@ -81,9 +81,39 @@ func TestHostNamesTheMachine(t *testing.T) {
 	}
 }
 
+func TestHostMatchesTheShortNameWhenTheHostnameCarriesADomain(t *testing.T) {
+	root := newRoot(t)
+	code, stdout, stderr := run(t, root, "host-a.tailnet.ts.net")
+	if code != cli.ExitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	for _, want := range []string{"host: host-a.tailnet.ts.net", "machine: host-a", "system: x86_64-linux"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("expected %q in:\n%s", want, stdout)
+		}
+	}
+	if stderr != "" {
+		t.Fatalf("a catalogued host must not warn, got stderr=%q", stderr)
+	}
+}
+
 func TestHostSaysWhenTheMachineIsUnknown(t *testing.T) {
 	root := newRoot(t)
 	code, stdout, stderr := run(t, root, "some-new-box")
+	if code != cli.ExitOK {
+		t.Fatalf("an unknown machine still answers the question, code=%d", code)
+	}
+	if !strings.Contains(stdout, "machine: unknown") {
+		t.Fatalf("expected machine: unknown in:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "host:unknown-machine:") {
+		t.Fatalf("expected host:unknown-machine on stderr, got %q", stderr)
+	}
+}
+
+func TestHostUnknownDottedNameStillWarns(t *testing.T) {
+	root := newRoot(t)
+	code, stdout, stderr := run(t, root, "some-new-box.tailnet.ts.net")
 	if code != cli.ExitOK {
 		t.Fatalf("an unknown machine still answers the question, code=%d", code)
 	}
@@ -132,6 +162,13 @@ func TestHostIs(t *testing.T) {
 		code, _, stderr := run(t, root, "host-a", "is", "host-imaginary")
 		if code != cli.ExitUsage || !strings.Contains(stderr, "host:unknown-machine:") {
 			t.Fatalf("code=%d stderr=%q", code, stderr)
+		}
+	})
+
+	t.Run("0 when the hostname carries a domain and the short name is the machine", func(t *testing.T) {
+		code, stdout, stderr := run(t, root, "host-a.tailnet.ts.net", "is", "host-a")
+		if code != cli.ExitOK || stderr != "" || !strings.Contains(stdout, "this machine is host-a") {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 	})
 }

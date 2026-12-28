@@ -10,6 +10,8 @@ Notable changes to uta, newest first. The shape follows [Keep a Changelog](https
 
 ### Fixed
 
+- **`uta host` recognises a machine whose hostname carries a DNS domain.** macOS prints the tailnet FQDN (`harus-macbookpro.talpidae-beta.ts.net`) when `HostName` is unset, and the catalog keys on the short label, so the box answered `machine: unknown` on itself. `uta host` now falls back to the label before the first dot when the exact hostname is not in `[host.*]`, and `uta host is <machine>` accepts either the full hostname or the catalog name. An exact match still wins, and a dotted name with no catalog entry still warns `host:unknown-machine`.
+
 - **A host review that mentions a rate limit keeps its verdict.** The runner searched the reviewer's whole screen for words such as `quota` and `429`, so a review about either was dropped and its route cooled. A real answer from a turn that ended cleanly now wins.
 - **A lane that makes no commit no longer loses its explanation.** The reply is kept in `<run_dir>/lane-reply.md` (mode `0600`, never posted to GitHub), the stop reason names pi's stop reason when it is not `stop`, and the lane prompt asks for a report when the issue or environment is broken.
 - **The runner's log lines reach stderr.** `uta runner` never set the daemon's logger, so failures such as an unfinished GitHub claim were silent.
