@@ -10,7 +10,7 @@ make check
 
 `make check` is the acceptance gate for every change. It runs `gofmt -l`, `go mod tidy -diff`, `go vet`, `go mod verify`, `go test -race ./...` and `make build`. There is no CI; run it locally before you push.
 
-`make build` writes `bin/uta`. `make install` installs it with the version and commit stamped from `git describe`, and marks a build from a dirty tree `-dirty`.
+`make build` writes `bin/uta`. `make install` installs it to `~/go/bin` (override with `INSTALL_DIR`) with the version and commit stamped from `git describe`, and marks a build from a dirty tree `-dirty`.
 
 ## Layout
 

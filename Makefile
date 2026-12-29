@@ -5,6 +5,8 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -X github.com/azusachino/uta/internal/feature/version.Version=$(VERSION) -X github.com/azusachino/uta/internal/feature/version.Commit=$(COMMIT)
 
+# mise points GOBIN at its versioned Go directory, which a Go upgrade deletes.
+INSTALL_DIR ?= $(HOME)/go/bin
 RUNNER_BIN ?= $(HOME)/.local/bin/uta-runner
 
 .PHONY: check fmt fmt-check test build install install-runner
@@ -30,7 +32,7 @@ build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/uta ./cmd/uta
 
 install:
-	$(GO) install -ldflags "$(LDFLAGS)" ./cmd/uta
+	mise exec -- env GOBIN="$(INSTALL_DIR)" go install -ldflags "$(LDFLAGS)" ./cmd/uta
 
 install-runner: build
 	install -d "$(dir $(RUNNER_BIN))"
